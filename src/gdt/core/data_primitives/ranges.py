@@ -28,7 +28,8 @@
 #
 import numpy as np
 
-__all__ = ['Range', 'TimeRange', 'EnergyRange']
+__all__ = ['ChannelNumber', 'Range', 'TimeRange', 'EnergyRange']
+
 
 class Range():
     """A primitive class defining a range
@@ -49,7 +50,15 @@ class Range():
     def center(self):
         """(float): The center of the range"""
         return (self._high + self._low) / 2.0
-
+    
+    @property
+    def high(self):
+        return self._high
+    
+    @property
+    def low(self):
+        return self._low
+    
     @property
     def width(self):
         """(float): The width of the range"""
@@ -79,11 +88,8 @@ class Range():
             test = (value <= self._high) and (value >= self._low)
         else:
             test = (value < self._high) and (value > self._low)
-
-        if test:
-            return True
-        else:
-            return False
+        
+        return test
 
     @classmethod
     def intersection(cls, range1, range2):
@@ -155,6 +161,7 @@ class Range():
             raise TypeError('value must be a float')
         return value
 
+
 # mark: TODO: add units to TimeRange/EnergyRange
 class TimeRange(Range):
     """A primitive class defining a time range
@@ -211,3 +218,39 @@ class EnergyRange(Range):
     def log_center(self):
         """log_center (float): The logarithmic center of the energy range"""
         return np.sqrt(self.emin * self.emax)
+
+
+class ChannelNumber(Range):
+    """A primitive class defining a channel number.
+    
+    This is a special type of a Range class, since typically a channel number
+    will be a single integer representing a single channel.  However, there may
+    be cases where multiple channels are combined (e.g. channels 1-10 are 
+    all combined into a single new channel), and it useful to know the range of
+    the original channels that have been combined.  In this case, the ``end``
+    parameter should be set.
+    
+    Parameters:
+        num (int): The non-negative channel number
+        end (int, optional): The ending channel number that has been combined
+                             into ``num``.  This must be >= ``num``.
+    """
+    def __init__(self, num, end=None):
+        self._low = int(num)
+        if self._low < 0:
+            raise ValueError('num must be non-negative')
+        
+        if end is None:
+            end = self._low
+        
+        if end < self._low:
+            raise ValueEror('end must be >= num')
+        self._high = end
+    
+    @property
+    def num(self):
+        """(int): The channel number"""
+        return self._low
+    
+    
+    
