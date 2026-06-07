@@ -28,7 +28,7 @@
 #
 import numpy as np
 
-__all__ = ['ChannelNumber', 'Range', 'TimeRange', 'EnergyRange']
+__all__ = ['ChannelNumber', 'ChannelRange', 'Range', 'TimeRange', 'EnergyRange']
 
 
 class Range():
@@ -220,37 +220,33 @@ class EnergyRange(Range):
         return np.sqrt(self.emin * self.emax)
 
 
-class ChannelNumber(Range):
-    """A primitive class defining a channel number.
-    
-    This is a special type of a Range class, since typically a channel number
-    will be a single integer representing a single channel.  However, there may
-    be cases where multiple channels are combined (e.g. channels 1-10 are 
-    all combined into a single new channel), and it useful to know the range of
-    the original channels that have been combined.  In this case, the ``end``
-    parameter should be set.
+class ChannelRange(Range):
+    """A primitive class defining a channel range
     
     Parameters:
-        num (int): The non-negative channel number
-        end (int, optional): The ending channel number that has been combined
-                             into ``num``.  This must be >= ``num``.
-    """
-    def __init__(self, num, end=None):
-        self._low = int(num)
+        chan_lo (int): The low end of the channel range
+        chan_hi (int): The high end of the channel range
+    """    
+    def __init__(self, chan_lo, chan_hi):
+        super().__init__(chan_lo, chan_hi)
+        self._low = int(self._low)
+        self._high = int(self._high)
+        
         if self._low < 0:
-            raise ValueError('num must be non-negative')
-        
-        if end is None:
-            end = self._low
-        
-        if end < self._low:
-            raise ValueEror('end must be >= num')
-        self._high = end
+            raise ValueError('chan_lo and chan_hi must be non-negative')
     
     @property
-    def num(self):
-        """(int): The channel number"""
+    def chan_hi(self):
+        """(int): The high end of the channel range"""        
+        return self._high
+
+    @property
+    def chan_lo(self):
+        """(int): The loe end of the channel range"""        
         return self._low
     
-    
-    
+    @property
+    def num_chans(self):
+        """(int): Number of channels in the channel range"""
+        return self.width + 1
+
