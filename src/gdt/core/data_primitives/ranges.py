@@ -28,7 +28,7 @@
 #
 import numpy as np
 
-__all__ = ['ChannelNumber', 'ChannelRange', 'Range', 'TimeRange', 'EnergyRange']
+__all__ = ['ChannelRange', 'ChannelRange', 'Range', 'TimeRange', 'EnergyRange']
 
 
 class Range():

@@ -27,10 +27,11 @@
 # License.
 #
 import numpy as np
-from .ranges import Range, TimeRange, EnergyRange
+from .ranges import Range, TimeRange, EnergyRange, ChannelRange
+
 from .intervals import Intervals, Ebounds
 
-__all__ = ['BinAxis', 'EnergyBinAxis', 'TimeBinAxis']
+__all__ = ['BinAxis', 'ChannelBinAxis', 'EnergyBinAxis', 'TimeBinAxis']
 
 
 class BaseBinAxis:
@@ -243,6 +244,57 @@ class BinAxis(BaseBinAxis):
                                Default is 'linear'.
     """
     pass
+
+
+class ChannelBinAxis(BaseBinAxis):
+    
+    def __init__(self, chan_lo, chan_hi):
+        super().__init__(chan_lo, chan_hi, scale='linear')
+        
+    @property
+    def chan_nums(self):
+        return self.lo_edges
+
+    def contiguous_segments(self):
+        """Determines where the binned axis is non-contiguous and splits the
+        axis into contiguous segments. A list of contiguous BinAxes is returned.
+
+        Returns:
+            (list of :class:`ChannelBinAxis`)
+        """               
+        mask = (self.lo_edges[1:] != self.hi_edges[:-1] + 1)
+        if mask.sum() == 0:
+            return [self]
+            
+        edges = np.concatenate(([self.lo_edges[0]], self.hi_edges[:-1][mask],
+                                 self.lo_edges[1:][mask], [self.hi_edges[-1]]))
+        edges.sort()
+        segments = edges.reshape(-1, 2).tolist()
+        axes = [self.slice(*segment) for segment in segments]
+        return axes
+    
+    def slice(self, lo_edge, hi_edge):
+        """Perform a slice over the range of the bins and return a new BinAxis
+        object. Note that lo_edge and hi_edge values that fall inside a bin will
+        result in that bin being included.
+        
+        Args:
+            lo_edge (float): The start of the slice
+            hi_edge (float): The end of the slice
+        
+        Returns:
+            (:class:`BinAxis`)
+        """        
+        lo_snap = self.closest_edge(lo_edge, which='low')
+        hi_snap = self.closest_edge(hi_edge, which='high')
+        
+        mask = (self.lo_edges <= hi_snap) & (self.hi_edges >= lo_snap)
+        obj = type(self)(self.lo_edges[mask], self.hi_edges[mask])
+        obj._scale = self.scale
+        return obj
+            
+    def __getitem__(self, idx):
+        return ChannelRange(self.lo_edges[idx], self.hi_edges[idx])
 
 
 class TimeBinAxis(BaseBinAxis):
