@@ -27,13 +27,21 @@
 # License.
 #
 import numpy as np
-from .ranges import Range
+from .ranges import Range, TimeRange, EnergyRange
 from .intervals import Intervals, Ebounds
 
-__all__ = ['EnergyBinAxis', 'TimeBinAxis']
+__all__ = ['BinAxis', 'EnergyBinAxis', 'TimeBinAxis']
 
 
 class BaseBinAxis:
+    """The base class for an axis (e.g. time, energy) of binned data.
+        
+    Parameters:
+        lo_edges (np.array): The low-value edges of the bins
+        hi_edges (np.array): The high-value edges of the bins
+        scale (str, optional): The scale of the axis, either 'linear' or 'log'.
+                               Default is 'linear'.
+    """
     def __init__(self, lo_edges, hi_edges, scale='linear'):
         
         try:
@@ -57,6 +65,7 @@ class BaseBinAxis:
     
     @property
     def centroids(self):
+        """(np.array): The bin centroids"""
         if self.scale == 'linear':
             return (self.hi_edges + self.lo_edges) / 2.0
         else:
@@ -64,23 +73,28 @@ class BaseBinAxis:
     
     @property
     def hi_edges(self):
+        """(np.array): The high-value edges"""
         return self._hi_edges
     
     @property
     def lo_edges(self):
+        """(np.array): The low-value edges"""
         return self._lo_edges
     
     @property
     def range(self):
+        """(float, float): The (low, high) range of the axis"""
         if len(self) > 0:
             return (self.lo_edges[0], self.hi_edges[-1])
     
     @property
     def scale(self):
+        """(str): The axis scale, either 'linear' or 'log'"""
         return self._scale
     
     @property
     def widths(self):
+        """(np.array): The bin widths"""
         return self.hi_edges - self.lo_edges
 
     def closest_edge(self, val, which='either'):
@@ -111,14 +125,15 @@ class BaseBinAxis:
         return edges[idx]
 
     def contiguous_segments(self):
-        """Calculates the ranges of the axis that are contiguous segments.
+        """Determines where the binned axis is non-contiguous and splits the
+        axis into contiguous segments. A list of contiguous BinAxes is returned.
 
         Returns:
-            ([(float, float), ...])
+            (list of :class:`BinAxis`)
         """               
         mask = (self.lo_edges[1:] != self.hi_edges[:-1])
         if mask.sum() == 0:
-            return self
+            return [self]
             
         edges = np.concatenate(([self.lo_edges[0]], self.hi_edges[:-1][mask],
                                  self.lo_edges[1:][mask], [self.hi_edges[-1]]))
@@ -129,11 +144,20 @@ class BaseBinAxis:
     
     @classmethod
     def from_intervals(cls, intervals, **kwargs):
+        """Create a BinAxis object from an Intervals object.
+        
+        Args:
+            intervals (:class:`Intervals`): The input Intervals object
+            **kwargs: The scale of the BinAxis object
+        
+        Returns:
+            (:class:`BinAxis`)
+        """
         obj = cls(intervals.low_edges(), intervals.high_edges(), **kwargs)
         return obj
 
     @classmethod
-    def merge(cls, axes, **kwargs):
+    def merge(cls, axes):
         """Merge multiple BinAxis objects together.
         
         Args:
@@ -143,7 +167,6 @@ class BaseBinAxis:
         Returns:        
             (:class:`BinAxis`)
         """
-        
         merged = axes[0].to_intervals()
         for next_axis in axes[1:]:
             merged = Intervals.merge(merged, next_axis.to_intervals())
@@ -174,16 +197,31 @@ class BaseBinAxis:
         return obj
     
     def to_intervals(self):
+        """Convert the BinAxis object to an Intervals object.
+        
+        Returns:
+            (:class:`Intervals`)
+        """
         return Intervals.from_bounds(self.lo_edges, self.hi_edges)
     
     def __getitem__(self, idx):
+        """Return one bin, specified by its index, as a Range object.
+        
+        Args:
+            idx (int): The index into the BinAxis array
+        
+        Returns:
+            (Range)
+        """
         return Range(self.lo_edges[idx], self.hi_edges[idx])
     
     def __iter__(self):
+        """Iterates through each bin and returns each bin as a Range object"""
         for idx in range(len(self)):
             yield self[idx]
     
     def __len__(self):
+        """The number of bins"""
         return self._lo_edges.size
     
     def __repr__(self):
@@ -192,28 +230,71 @@ class BaseBinAxis:
         return s
 
 
+class BinAxis(BaseBinAxis):
+    """A class for an arbitrary axis of binned data.
+    
+    A BinAxis object contains a sequence of bins, each of which can be accessed
+    via indexing and iterating.
+        
+    Parameters:
+        lo_edges (np.array): The low-value edges of the bins
+        hi_edges (np.array): The high-value edges of the bins
+        scale (str, optional): The scale of the axis, either 'linear' or 'log'.
+                               Default is 'linear'.
+    """
+    pass
+
+
 class TimeBinAxis(BaseBinAxis):
+    """A class for the time axis of binned data.
+    
+    A TimeBinAxis object contains a sequence of bins, each of which can be 
+    accessed via indexing and iterating.
+        
+    Parameters:
+        tstarts (np.array): The low-value edges of the bins
+        tstops (np.array): The high-value edges of the bins
+    """
     def __init__(self, tstarts, tstops):
         super().__init__(tstarts, tstops, scale='linear')
     
     @property
     def tstarts(self):
+        """(np.array): The starting time of each bin"""
         return self.lo_edges
     
     @property
     def tstops(self):
+        """(np.array): The stopping time of each bin"""
         return self.hi_edges
+
+    def __getitem__(self, idx):
+        return TimeRange(self.tstarts[idx], self.tstops[idx])
 
 
 class EnergyBinAxis(BaseBinAxis):
+    """A class for the energy axis of binned data.
+    
+    An EnergyBinAxis object contains a sequence of bins, each of which can be 
+    accessed via indexing and iterating.
+        
+    Parameters:
+        emin (np.array): The low-value edges of the bins
+        emax (np.array): The high-value edges of the bins
+    """
     def __init__(self, emin, emax):
         super().__init__(emin, emax, scale='log')
 
     @property
     def emin(self):
+        """(np.array): The lower energy of each bin"""
         return self.lo_edges
     
     @property
     def emax(self):
+        """(np.array): The upper energy of each bin"""
         return self.hi_edges
+
+    def __getitem__(self, idx):
+        return EnergyRange(self.emin[idx], self.emax[idx])
 

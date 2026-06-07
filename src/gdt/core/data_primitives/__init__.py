@@ -34,7 +34,7 @@ from .ranges import *
 from .responses import *
 from .parameters import *
 
-__all__ = ['EnergyBinAxis', 'TimeBinAxis', 'Range', 'TimeRange', 'EnergyRange', 
-           'Intervals', 'Gti', 'Ebounds', 'EventList', 'Bins', 'ExposureBins', 
-           'ChannelBins', 'TimeBins', 'EnergyBins', 'TimeChannelBins', 
-           'TimeEnergyBins', 'ResponseMatrix', 'Parameter']
+__all__ = ['BinAxis', 'EnergyBinAxis', 'TimeBinAxis', 'Range', 'TimeRange', 
+           'EnergyRange', 'Intervals', 'Gti', 'Ebounds', 'EventList', 'Bins', 
+           'ExposureBins', 'ChannelBins', 'TimeBins', 'EnergyBins', 
+           'TimeChannelBins', 'TimeEnergyBins', 'ResponseMatrix', 'Parameter']
