@@ -155,8 +155,8 @@ class BaseBinAxis:
             (:class:`BinAxis`)
         """
         obj = cls(intervals.low_edges(), intervals.high_edges(), **kwargs)
-        return obj
-
+        return obj        
+    
     @classmethod
     def merge(cls, axes):
         """Merge multiple BinAxis objects together.
@@ -186,6 +186,21 @@ class BaseBinAxis:
         Returns:
             (:class:`BinAxis`)
         """
+        mask = self.slice_mask(lo_edge, hi_edge)
+        return self[mask]
+
+    def slice_mask(self, lo_edge, hi_edge):
+        """Perform a slice over the range of the bins and return a Boolean mask. 
+        Note that lo_edge and hi_edge values that fall inside a bin will result 
+        in that bin being included.
+        
+        Args:
+            lo_edge (float): The start of the slice
+            hi_edge (float): The end of the slice
+        
+        Returns:
+            (np.array(dtype=bool))
+        """                
         lo_snap = self.closest_edge(lo_edge, which='low')
         hi_snap = self.closest_edge(hi_edge, which='high')
         if lo_snap == hi_snap:
@@ -193,10 +208,8 @@ class BaseBinAxis:
         else:
             mask = (self.lo_edges < hi_snap) & (self.hi_edges > lo_snap)
         
-        obj = type(self)(self.lo_edges[mask], self.hi_edges[mask])
-        obj._scale = self.scale
-        return obj
-    
+        return mask
+
     def to_intervals(self):
         """Convert the BinAxis object to an Intervals object.
         
@@ -205,17 +218,20 @@ class BaseBinAxis:
         """
         return Intervals.from_bounds(self.lo_edges, self.hi_edges)
     
-    def __getitem__(self, idx):
-        """Return one bin, specified by its index, as a Range object.
+    def __getitem__(self, s):
+        """Return a slice of the BinAxis
         
         Args:
-            idx (int): The index into the BinAxis array
+            s (int, slice): The index or slice into the BinAxis array
         
         Returns:
-            (Range)
+            (:class:`BinAxis`)
         """
-        return Range(self.lo_edges[idx], self.hi_edges[idx])
-    
+        obj = type(self)(np.asarray(self.lo_edges[s]).reshape(-1), 
+                         np.asarray(self.hi_edges[s]).reshape(-1))
+        obj._scale = self.scale
+        return obj
+        
     def __iter__(self):
         """Iterates through each bin and returns each bin as a Range object"""
         for idx in range(len(self)):
@@ -247,17 +263,27 @@ class BinAxis(BaseBinAxis):
 
 
 class ChannelBinAxis(BaseBinAxis):
+    """A class for the energy channel axis of binned data.
     
+    A ChannelBinAxis object contains a sequence of bins, each of which can be 
+    accessed via indexing and iterating.
+        
+    Parameters:
+        chan_lo (np.array): The low-value edges of the bins
+        chan_hi (np.array): The high-value edges of the bins
+    """
     def __init__(self, chan_lo, chan_hi):
         super().__init__(chan_lo, chan_hi, scale='linear')
         
     @property
     def chan_nums(self):
+        """(np.array): The channel numbers"""
         return self.lo_edges
 
     def contiguous_segments(self):
         """Determines where the binned axis is non-contiguous and splits the
-        axis into contiguous segments. A list of contiguous BinAxes is returned.
+        axis into contiguous segments. A list of contiguous ChannelBinAxis is 
+        returned.
 
         Returns:
             (list of :class:`ChannelBinAxis`)
@@ -273,29 +299,23 @@ class ChannelBinAxis(BaseBinAxis):
         axes = [self.slice(*segment) for segment in segments]
         return axes
     
-    def slice(self, lo_edge, hi_edge):
-        """Perform a slice over the range of the bins and return a new BinAxis
-        object. Note that lo_edge and hi_edge values that fall inside a bin will
-        result in that bin being included.
+    def slice_mask(self, lo_edge, hi_edge):
+        """Perform a slice over the range of the bins and return a Boolean mask. 
+        Note that lo_edge and hi_edge values that fall inside a bin will result 
+        in that bin being included.
         
         Args:
             lo_edge (float): The start of the slice
             hi_edge (float): The end of the slice
         
         Returns:
-            (:class:`BinAxis`)
+            (np.array(dtype=bool))
         """        
         lo_snap = self.closest_edge(lo_edge, which='low')
         hi_snap = self.closest_edge(hi_edge, which='high')
-        
         mask = (self.lo_edges <= hi_snap) & (self.hi_edges >= lo_snap)
-        obj = type(self)(self.lo_edges[mask], self.hi_edges[mask])
-        obj._scale = self.scale
-        return obj
-            
-    def __getitem__(self, idx):
-        return ChannelRange(self.lo_edges[idx], self.hi_edges[idx])
-
+        return mask
+    
 
 class TimeBinAxis(BaseBinAxis):
     """A class for the time axis of binned data.
@@ -320,9 +340,6 @@ class TimeBinAxis(BaseBinAxis):
         """(np.array): The stopping time of each bin"""
         return self.hi_edges
 
-    def __getitem__(self, idx):
-        return TimeRange(self.tstarts[idx], self.tstops[idx])
-
 
 class EnergyBinAxis(BaseBinAxis):
     """A class for the energy axis of binned data.
@@ -346,7 +363,4 @@ class EnergyBinAxis(BaseBinAxis):
     def emax(self):
         """(np.array): The upper energy of each bin"""
         return self.hi_edges
-
-    def __getitem__(self, idx):
-        return EnergyRange(self.emin[idx], self.emax[idx])
 
