@@ -157,6 +157,30 @@ class BaseBinAxis:
         obj = cls(intervals.low_edges(), intervals.high_edges(), **kwargs)
         return obj        
     
+    def is_identical(self, other, atol=1e-8):
+        """Check if this axis is identical to another axis within a tolerance.
+        
+        Args:
+            other (:class:`BinAxis``): The other axis to compare against
+            atol (float): Absolute tolerance for floating-point comparison
+            
+        Returns:
+           (bool): True if the bin edges match, False otherwise
+        """
+        if not isinstance(other, type(self)):
+            return False
+            
+        if len(self) != len(other):
+            return False
+            
+        # check that all lower bounds, upper bounds, and scaling match
+        bounds_match = (
+            np.all(np.isclose(self.lo_edges, other.lo_edges, atol=atol)) and
+            np.all(np.isclose(self.hi_edges, other.hi_edges, atol=atol))
+        )
+        
+        return bounds_match and self.scale == other.scale
+    
     @classmethod
     def merge(cls, axes):
         """Merge multiple BinAxis objects together.
@@ -233,7 +257,7 @@ class BaseBinAxis:
         return obj
         
     def __iter__(self):
-        """Iterates through each bin and returns each bin as a Range object"""
+        """Iterates through each bin"""
         for idx in range(len(self)):
             yield self[idx]
     
