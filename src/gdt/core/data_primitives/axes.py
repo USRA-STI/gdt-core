@@ -46,13 +46,11 @@ class BaseBinAxis:
     def __init__(self, lo_edges, hi_edges, scale='linear'):
         
         try:
-            iter(lo_edges)
             self._lo_edges = np.asarray(lo_edges).flatten()
         except:
             raise TypeError('lo_edges must be an iterable')
 
         try:
-            iter(hi_edges)
             self._hi_edges = np.asarray(hi_edges).flatten()
         except:
             raise TypeError('hi_edges must be an iterable')
@@ -156,6 +154,21 @@ class BaseBinAxis:
         """
         obj = cls(intervals.low_edges(), intervals.high_edges(), **kwargs)
         return obj        
+    
+    def index(self, value):
+        """Return the index of the interval that contains the value.
+        
+        Note :
+            If the value is precisely on the boundary of two intervals, the
+            first interval index will be returned.
+        
+        Args:
+            value (float): The input value
+        
+        Returns:
+            (int)
+        """
+        return self.to_intervals().index(value)
     
     def is_identical(self, other, atol=1e-8):
         """Check if this axis is identical to another axis within a tolerance.
