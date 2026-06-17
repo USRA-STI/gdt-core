@@ -45,15 +45,8 @@ class BaseBinAxis:
     """
     def __init__(self, lo_edges, hi_edges, scale='linear'):
         
-        try:
-            self._lo_edges = np.asarray(lo_edges).flatten()
-        except:
-            raise TypeError('lo_edges must be an iterable')
-
-        try:
-            self._hi_edges = np.asarray(hi_edges).flatten()
-        except:
-            raise TypeError('hi_edges must be an iterable')
+        self._lo_edges = np.asarray(lo_edges).flatten()
+        self._hi_edges = np.asarray(hi_edges).flatten()
         
         if self._lo_edges.size != self._hi_edges.size:
             raise ValueError('lo_edges and hi_edges must be the same size')
@@ -240,10 +233,7 @@ class BaseBinAxis:
         """                
         lo_snap = self.closest_edge(lo_edge, which='low')
         hi_snap = self.closest_edge(hi_edge, which='high')
-        if lo_snap == hi_snap:
-            mask = (self.lo_edges < hi_snap) & (self.hi_edges >= lo_snap)
-        else:
-            mask = (self.lo_edges < hi_snap) & (self.hi_edges > lo_snap)
+        mask = (self.lo_edges < hi_snap) & (self.hi_edges > lo_snap)
         
         return mask
 
@@ -310,7 +300,8 @@ class ChannelBinAxis(BaseBinAxis):
         chan_hi (np.array): The high-value edges of the bins
     """
     def __init__(self, chan_lo, chan_hi):
-        super().__init__(chan_lo, chan_hi, scale='linear')
+        super().__init__(np.asarray(chan_lo).astype(int), 
+                         np.asarray(chan_hi).astype(int), scale='linear')
         
     @property
     def chan_nums(self):
