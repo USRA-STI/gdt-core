@@ -299,7 +299,7 @@ class ChannelBinAxis(BaseBinAxis):
         chan_lo (np.array): The low-value edges of the bins
         chan_hi (np.array): The high-value edges of the bins
     """
-    def __init__(self, chan_lo, chan_hi):
+    def __init__(self, chan_lo, chan_hi, **kwargs):
         super().__init__(np.asarray(chan_lo).astype(int), 
                          np.asarray(chan_hi).astype(int), scale='linear')
         
@@ -338,7 +338,10 @@ class ChannelBinAxis(BaseBinAxis):
         
         Returns:
             (np.array(dtype=bool))
-        """        
+        """
+        if lo_edge > self.range[1]:
+            return np.zeros_like(self.lo_edges, dtype=bool)
+        
         lo_snap = self.closest_edge(lo_edge, which='low')
         hi_snap = self.closest_edge(hi_edge, which='high')
         mask = (self.lo_edges <= hi_snap) & (self.hi_edges >= lo_snap)
@@ -355,7 +358,7 @@ class TimeBinAxis(BaseBinAxis):
         tstarts (np.array): The low-value edges of the bins
         tstops (np.array): The high-value edges of the bins
     """
-    def __init__(self, tstarts, tstops):
+    def __init__(self, tstarts, tstops, **kwargs):
         super().__init__(tstarts, tstops, scale='linear')
     
     @property
@@ -379,7 +382,7 @@ class EnergyBinAxis(BaseBinAxis):
         emin (np.array): The low-value edges of the bins
         emax (np.array): The high-value edges of the bins
     """
-    def __init__(self, emin, emax):
+    def __init__(self, emin, emax, **kwargs):
         super().__init__(emin, emax, scale='log')
 
     @property
