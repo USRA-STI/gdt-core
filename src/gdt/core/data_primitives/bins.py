@@ -68,13 +68,14 @@ class BaseBins:
                                  ' axes must be of the same size')
                 
         if count_uncerts is None:
-            count_uncerts = np.sqrt(counts)
-        try:
-            self._count_uncerts = np.asarray(count_uncerts)
-        except:
-            raise TypeError('count_uncerts must be an iterable')
-        if self._count_uncerts.size != self._counts.size:
-            raise ValueError('count_uncerts must be same size as counts')
+            self._count_uncerts = np.sqrt(self._counts)
+        else:
+            try:
+                self._count_uncerts = np.atleast_1d(np.asarray(count_uncerts))
+            except:
+                raise TypeError('count_uncerts must be an iterable')
+            if self._count_uncerts.shape != self._counts.shape:
+                raise ValueError('count_uncerts must have the same shape as counts')
 
         # weights are None for geometric scaling of counts to rates
         if weights is not None:
@@ -151,7 +152,7 @@ class BaseBins:
     @property
     def shape(self):
         """(tuple): The shape of the Bins object"""
-        return tuple([len(axis) for axis in self._axes])
+        return self._counts.shape
     
     @property
     def size(self):
@@ -166,8 +167,14 @@ class BaseBins:
         """(np.array or tuple of np.array): The high-value edges"""
         widths = [ax.widths for ax in self._axes]
         return widths[0] if self.ndim == 1 else tuple(widths)
+
+    @property
+    def _norm(self):
+        if getattr(self, '_cached_norm', None) is None:
+            self._cached_norm = self._compute_norm(self._axes, self._weights)
+        return self._cached_norm
         
-    def contiguous_bins(self):
+    def contiguous_bins(self, axis=None):
         """Return a list of Bins, each one containing a continuous segment of 
         data.  This is done by comparing the edges of each bin, and if there is 
         a gap between edges, the data is split into separate Bin objects, each 
@@ -179,14 +186,16 @@ class BaseBins:
             (list of :class:`BaseBins`)
         """
         if self._good_segments is None:
-            self._good_segments = [axis.contiguous_segments() \
-                                   for axis in self._axes]
-
-        bins = []
-        for i, _ in enumerate(self._axes):
-            b = [self.slice_axis(*seg.range, axis=i) \
-                 for seg in self._good_segments[i]]
-            bins.append(b)
+            self._good_segments = [ax.contiguous_segments() for ax in self._axes]
+        
+        if axis is not None:
+            bins = [self.slice_axis(*seg.range, axis=axis) \
+                    for seg in self._good_segments[axis]]
+        
+        else:
+            bins = [[self.slice_axis(*seg.range, axis=i) \
+                     for seg in self._good_segments[i]] \
+                    for i in range(self.ndim)]        
         
         return bins[0] if self.ndim == 1 else bins
 
@@ -312,9 +321,9 @@ class BaseBins:
         # the number of bins in the requested axis
         n_bins = len(self._axes[axis])
 
+        # create the indexer to determine the axis we are slicing
+        indexer = [slice(None)] * self.counts.ndim
         for i in range(n_bins):
-            # create the indexer to determine the axis we are slicing
-            indexer = [slice(None)] * self.counts.ndim
             indexer[axis] = slice(i, i + 1)            
             yield self[tuple(indexer)]
     
@@ -375,7 +384,7 @@ class BaseBins:
         # concatenate the axes along which the merge is being performed
         new_low = np.concatenate([b._axes[axis].lo_edges for b in sorted_bins])
         new_high = np.concatenate([b._axes[axis].hi_edges for b in sorted_bins])
-        axis_class = type(reference_bin.axes[axis])
+        axis_class = type(reference_bin._axes[axis])
         new_axis = axis_class(new_low, new_high, 
                               scale=reference_bin._axes[axis].scale)
         
@@ -454,13 +463,25 @@ class BaseBins:
             raise ValueError(f'Invalid rebin range: start ({start}) > ' \
                              f'stop ({stop}).')
 
-        parts_to_merge = []
+        counts_parts, uncerts_parts, weights_parts = [], [], []
+        lo_parts, hi_parts = [], []
+        has_axis_weights = (self._weights is not None \
+                            and axis < self._weights.ndim)
 
+        def _append_raw_slice(s):
+            idx = [slice(None)] * self.ndim
+            idx[axis] = s
+            idx = tuple(idx)
+            counts_parts.append(self._counts[idx])
+            uncerts_parts.append(self._count_uncerts[idx])
+            if has_axis_weights:
+                weights_parts.append(self._weights[idx[:self._weights.ndim]])
+            lo_parts.append(target_axis.lo_edges[s])
+            hi_parts.append(target_axis.hi_edges[s])
+        
         # extract window before binning
         if start_idx > 0:
-            idx = [slice(None)] * self.ndim
-            idx[axis] = slice(0, start_idx)
-            parts_to_merge.append(self[tuple(idx)])
+            _append_raw_slice(slice(0, start_idx))
 
         # extract window for binning
         idx = [slice(None)] * self.ndim
@@ -501,40 +522,46 @@ class BaseBins:
             edge_indices = np.searchsorted(old_edges, new_edges[:-1])
 
             # apply the new index map to the full array
-            new_counts = np.add.reduceat(segment._counts, edge_indices, axis=axis)
-            new_uncerts = np.sqrt(np.add.reduceat(segment._count_uncerts**2, 
-                                                  edge_indices, axis=axis))
+            counts_parts.append(
+                np.add.reduceat(segment._counts, edge_indices, axis=axis)
+            )
+            uncerts_parts.append(
+                np.sqrt(np.add.reduceat(segment._count_uncerts**2, edge_indices, 
+                                        axis=axis))
+            )
+            if has_axis_weights:
+                weights_parts.append(
+                    np.add.reduceat(segment._weights, edge_indices, axis=axis)
+                )
+            lo_parts.append(new_edges[:-1])
+            hi_parts.append(new_edges[1:])                                            
             
-            # rebuild the axes
-            axis_class = type(seg_axis)
-            new_axis = axis_class(new_edges[:-1], new_edges[1:], 
-                                  scale=seg_axis.scale)
-            new_axes = list(segment._axes)
-            new_axes[axis] = new_axis
-
-            new_weights = None
-            if segment._weights is not None:
-                if axis < segment._weights.ndim:
-                    new_weights = np.add.reduceat(segment._weights, 
-                                                  edge_indices, axis=axis)
-                else:
-                    new_weights = segment._weights.copy()
-
-            precalc = False
-            if self._good_segments is not None:
-                precalc = True
-
-            rebinned_seg = self.__class__(new_counts, axes=tuple(new_axes),
-                                          count_uncerts=new_uncerts,
-                                          weights=new_weights,
-                                          precalc_good_segments=precalc)
-            parts_to_merge.append(rebinned_seg)
-
         # extract window after binning
         if stop_idx < num_bins:
-            idx = [slice(None)] * self.ndim
-            idx[axis] = slice(stop_idx, num_bins)
-            parts_to_merge.append(self[tuple(idx)])
+            _append_raw_slice(slice(stop_idx, num_bins))
+        
+        new_counts = np.concatenate(counts_parts, axis=axis)
+        new_uncerts = np.concatenate(uncerts_parts, axis=axis)
+        if has_axis_weights:
+            new_weights = np.concatenate(weights_parts, axis=axis)
+        elif self._weights is not None:
+            new_weights = self._weights.copy()
+        else:
+            new_weights = None
+        
+        axis_class = type(target_axis)
+        new_axes = list(self._axes)
+        new_axes[axis] = axis_class(np.concatenate(lo_parts), 
+                                    np.concatenate(hi_parts),
+                                    scale=target_axis.scale)
+        
+        precalc = False
+        if self._good_segments is not None:
+            precalc = True
+        
+        return self.__class__(new_counts, axes=tuple(new_axes), 
+                              count_uncerts=new_uncerts, weights=new_weights,
+                              precalc_good_segments=precalc)
 
         # merge the segments
         return self.__class__.merge(parts_to_merge, axis=axis)
@@ -603,20 +630,18 @@ class BaseBins:
                     raise ValueError(f'Bin edges do not match on axis ' \
                                      f'{axis_idx} for item at index {i}.')
 
-        total_counts = sum(b.counts for b in bins_list)
-        count_uncerts = np.sqrt(sum(b.count_uncertainty**2 for b in bins_list))
-        precalc = False
-        if reference_bin._good_segments is not None:
-            precalc = True
+        total_counts = np.add.reduce([bins._counts for bins in bins_list])
+        count_uncerts = np.sqrt(
+            np.add.reduce([np.square(bins._count_uncerts) for bins in bins_list])
+        )
+        precalc = reference_bin._good_segments is not None
 
         # sum or average the weights
         new_weights = None
         if reference_bin._weights is not None:
-            total_weights = sum(bins._weights for bins in bins_list)
-            if sum_weights:
-                new_weights = total_weights
-            else:
-                new_weights = total_weights / len(bins_list)
+            total_weights = np.add.reduce([bins._weights for bins in bins_list])
+            new_weights = total_weights if sum_weights \
+                          else total_weights / len(bins_list)
              
         return cls(total_counts, axes=reference_bin._axes, 
                    count_uncerts=count_uncerts, weights=new_weights, 
@@ -660,7 +685,8 @@ class BaseBins:
         sliced_axes = list(self._axes)
         for i, k in enumerate(s):
             if (k is not ...) and (k is not None) and (i < len(self._axes)):
-                sliced_axes[i] = self._axes[i][k]
+                if not (isinstance(k, slice) and k == slice(None)):
+                    sliced_axes[i] = self._axes[i][k]
         
         sliced_weights = None
         if self._weights is not None:
@@ -992,7 +1018,7 @@ class BaseTimeSpectraBins(BaseExposureBins):
         if quality is not None:
             try:
                 iter(quality)
-                self._quality = np.asarray(quality).flatten()
+                self._quality = np.asarray(quality).ravel()
             except:
                 raise TypeError('quality must be an iterable')
             if self._quality.size != self.num_times:
@@ -1055,7 +1081,7 @@ class BaseTimeSpectraBins(BaseExposureBins):
         Returns:
             (list of :class:`BaseTimeSpectraBins`)
         """
-        return self.contiguous_bins()[0]
+        return self.contiguous_bins(axis=0)
 
     def get_exposure(self, time_ranges=None, scale=False):
         """Calculate the total exposure of a time range or time ranges of data
@@ -1084,7 +1110,7 @@ class BaseTimeSpectraBins(BaseExposureBins):
             mask = self.axes[0].slice_mask(*self._assert_range(time_ranges[i]))
             dt = (time_ranges[i][1] - time_ranges[i][0])
             data_exp = self.exposure[mask].sum()
-            dts = (self.tstop[mask] - self.tstart[mask]).sum()
+            dts = self.time_widths[mask].sum()
             if dts > 0:
                 if scale:
                     exposure += data_exp * (dt / dts)
@@ -1253,7 +1279,7 @@ class TimeChannelBins(BaseTimeSpectraBins):
         Returns:
             (list of :class:`TimeChannelBins`)
         """
-        return self.contiguous_bins()[1]
+        return self.contiguous_bins(axis=1)
 
     def integrate_channels(self, chan_min=None, chan_max=None):
         """Integrate the histogram over the channel axis (producing a 
@@ -1440,8 +1466,9 @@ class TimeEnergyBins(BaseTimeSpectraBins):
     @property
     def rates_per_kev(self):
         """(np.array): The differential rates in units of counts/s/keV"""
-        return self.rates / self.chan_widths[np.newaxis,:]
-
+        return self.counts / (self._weights[:, np.newaxis] \
+                              * self.chan_widths[np.newaxis,:])
+    
     @property
     def rate_uncertainty_per_kev(self):
         """The differential rate uncertainty in units of counts/s/keV"""
@@ -1457,7 +1484,7 @@ class TimeEnergyBins(BaseTimeSpectraBins):
         Returns:
             (list of :class:`TimeEnergyBins`)
         """
-        return self.contiguous_bins()[1]
+        return self.contiguous_bins(axis=1)
 
     def integrate_energy(self, emin=None, emax=None):
         """Integrate the histogram over the energy axis (producing a lightcurve).

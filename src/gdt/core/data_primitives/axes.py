@@ -26,6 +26,8 @@
 # implied. See the License for the specific language governing permissions and limitations under the
 # License.
 #
+
+from functools import cached_property
 import numpy as np
 from .ranges import Range, TimeRange, EnergyRange, ChannelRange
 
@@ -45,8 +47,8 @@ class BaseBinAxis:
     """
     def __init__(self, lo_edges, hi_edges, scale='linear'):
         
-        self._lo_edges = np.asarray(lo_edges).flatten()
-        self._hi_edges = np.asarray(hi_edges).flatten()
+        self._lo_edges = np.asarray(lo_edges).ravel()
+        self._hi_edges = np.asarray(hi_edges).ravel()
         
         if self._lo_edges.size != self._hi_edges.size:
             raise ValueError('lo_edges and hi_edges must be the same size')
@@ -55,7 +57,7 @@ class BaseBinAxis:
             raise ValueError('scale must be either "linear" or "log"')
         self._scale = scale
     
-    @property
+    @cached_property
     def centroids(self):
         """(np.array): The bin centroids"""
         if self.scale == 'linear':
@@ -84,7 +86,7 @@ class BaseBinAxis:
         """(str): The axis scale, either 'linear' or 'log'"""
         return self._scale
     
-    @property
+    @cached_property
     def widths(self):
         """(np.array): The bin widths"""
         return self.hi_edges - self.lo_edges
@@ -122,17 +124,14 @@ class BaseBinAxis:
 
         Returns:
             (list of :class:`BinAxis`)
-        """               
-        mask = (self.lo_edges[1:] != self.hi_edges[:-1])
-        if mask.sum() == 0:
+        """
+        split_indices = np.flatnonzero(self._gap_mask()) + 1
+        if split_indices.size == 0:
             return [self]
-            
-        edges = np.concatenate(([self.lo_edges[0]], self.hi_edges[:-1][mask],
-                                 self.lo_edges[1:][mask], [self.hi_edges[-1]]))
-        edges.sort()
-        segments = edges.reshape(-1, 2).tolist()
-        axes = [self.slice(*segment) for segment in segments]
-        return axes
+        
+        starts = np.concatenate(([0], split_indices))
+        stops = np.concatenate((split_indices, [len(self)]))
+        return [self[start:stop] for start, stop in zip(starts, stops)]
     
     @classmethod
     def from_intervals(cls, intervals, **kwargs):
@@ -161,7 +160,14 @@ class BaseBinAxis:
         Returns:
             (int)
         """
-        return self.to_intervals().index(value)
+        if len(self) == 0:
+            return None
+        
+        idx = int(np.searchsorted(self._hi_edges, value, side='left'))
+        if idx < len(self) and self._lo_edges[idx] <= value <= self._hi_edges[idx]:
+            return idx
+        
+        return None
     
     def is_identical(self, other, atol=1e-8):
         """Check if this axis is identical to another axis within a tolerance.
@@ -173,19 +179,22 @@ class BaseBinAxis:
         Returns:
            (bool): True if the bin edges match, False otherwise
         """
-        if not isinstance(other, type(self)):
+        if self is other:
+            return True
+        
+        if not isinstance(other, type(self)) or len(self) != len(other):
+            return False
+        
+        if self._scale != other._scale:
             return False
             
-        if len(self) != len(other):
-            return False
-            
-        # check that all lower bounds, upper bounds, and scaling match
+        # check that all lower bounds and upper bounds match
         bounds_match = (
             np.all(np.isclose(self.lo_edges, other.lo_edges, atol=atol)) and
             np.all(np.isclose(self.hi_edges, other.hi_edges, atol=atol))
         )
         
-        return bounds_match and self.scale == other.scale
+        return bounds_match
     
     @classmethod
     def merge(cls, axes):
@@ -245,6 +254,9 @@ class BaseBinAxis:
         """
         return Intervals.from_bounds(self.lo_edges, self.hi_edges)
     
+    def _gap_mask(self):
+        return self._lo_edges[1:] != self._hi_edges[:-1]
+    
     def __getitem__(self, s):
         """Return a slice of the BinAxis
         
@@ -254,9 +266,11 @@ class BaseBinAxis:
         Returns:
             (:class:`BinAxis`)
         """
-        obj = type(self)(np.asarray(self.lo_edges[s]).reshape(-1), 
-                         np.asarray(self.hi_edges[s]).reshape(-1))
-        obj._scale = self.scale
+        cls = type(self)
+        obj = cls.__new__(cls)
+        obj._lo_edges = np.atleast_1d(self._lo_edges[s]).ravel()
+        obj._hi_edges = np.atleast_1d(self._hi_edges[s]).ravel()
+        obj._scale = self._scale
         return obj
         
     def __iter__(self):
@@ -300,32 +314,13 @@ class ChannelBinAxis(BaseBinAxis):
         chan_hi (np.array): The high-value edges of the bins
     """
     def __init__(self, chan_lo, chan_hi, **kwargs):
-        super().__init__(np.asarray(chan_lo).astype(int), 
-                         np.asarray(chan_hi).astype(int), scale='linear')
+        super().__init__(np.asarray(chan_lo, dtype=int), 
+                         np.asarray(chan_hi, dtype=int), scale='linear')
         
     @property
     def chan_nums(self):
         """(np.array): The channel numbers"""
         return self.lo_edges
-
-    def contiguous_segments(self):
-        """Determines where the binned axis is non-contiguous and splits the
-        axis into contiguous segments. A list of contiguous ChannelBinAxis is 
-        returned.
-
-        Returns:
-            (list of :class:`ChannelBinAxis`)
-        """               
-        mask = (self.lo_edges[1:] != self.hi_edges[:-1] + 1)
-        if mask.sum() == 0:
-            return [self]
-            
-        edges = np.concatenate(([self.lo_edges[0]], self.hi_edges[:-1][mask],
-                                 self.lo_edges[1:][mask], [self.hi_edges[-1]]))
-        edges.sort()
-        segments = edges.reshape(-1, 2).tolist()
-        axes = [self.slice(*segment) for segment in segments]
-        return axes
     
     def slice_mask(self, lo_edge, hi_edge):
         """Perform a slice over the range of the bins and return a Boolean mask. 
@@ -346,7 +341,10 @@ class ChannelBinAxis(BaseBinAxis):
         hi_snap = self.closest_edge(hi_edge, which='high')
         mask = (self.lo_edges <= hi_snap) & (self.hi_edges >= lo_snap)
         return mask
-    
+
+    def _gap_mask(self):
+        return (self.lo_edges[1:] != self.hi_edges[:-1] + 1) 
+
 
 class TimeBinAxis(BaseBinAxis):
     """A class for the time axis of binned data.
