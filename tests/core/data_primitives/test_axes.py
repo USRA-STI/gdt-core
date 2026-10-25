@@ -63,6 +63,7 @@ class TestBinAxis(unittest.TestCase):
         
         assert self.axis.closest_edge(12.0) == 10.0
         assert self.axis.closest_edge(15.0, which='low') == 10.0  
+        assert self.axis.closest_edge(17.0, which='low') == 10.0
         assert self.axis.closest_edge(20.0, which='high') == 20.0  
 
         assert self.axis.closest_edge(-5.0) == 0.0
@@ -89,6 +90,9 @@ class TestBinAxis(unittest.TestCase):
         assert self.axis.index(35.0) is None
         assert self.axis.index(200.0) is None
     
+        zero_axis = BinAxis(np.array([]), np.array([]))
+        assert zero_axis.index(0.0) is None
+    
     def test_is_identical(self):
         intervals = self.axis.to_intervals()
         axis = BinAxis.from_intervals(intervals, scale='linear')
@@ -102,6 +106,8 @@ class TestBinAxis(unittest.TestCase):
         assert not self.axis.is_identical(self.axis[0:2])
         
         assert not self.axis.is_identical(self.axis.lo_edges)
+        
+        assert self.axis.is_identical(self.axis)
     
     def test_merge(self):
         axis1 = self.axis[0:2]
@@ -186,6 +192,9 @@ class TestBinAxis(unittest.TestCase):
         with self.assertRaises(ValueError):
             BinAxis(self.lo, self.hi, scale='semilog')
 
+    def test_repr(self):
+        repr = '<BinAxis: 6 bins;\n range (np.float64(0.0), np.float64(110.0))>'
+        assert self.axis.__repr__() == repr
 
 class TestChannelBinAxis(unittest.TestCase):
     
@@ -194,8 +203,8 @@ class TestChannelBinAxis(unittest.TestCase):
         self.hi = np.array([0, 1, 3, 4, 5, 6])
         self.axis = ChannelBinAxis(self.lo, self.hi)
     
-    def assert_chan_nums(self):
-        assert self.axis.chan_nums == self.lo
+    def test_chan_nums(self):
+        assert (self.axis.chan_nums == self.lo).all()
     
     def test_contiguous_segments(self):
         axes = self.axis.contiguous_segments()
@@ -226,6 +235,14 @@ class TestChannelBinAxis(unittest.TestCase):
         # slice one bin
         assert ( self.axis.slice_mask(1, 1) \
                  == np.array([False, True, False, False, False, False])).all()
+        
+        # slice completely outside of range
+        assert ( self.axis.slice_mask(10, 20) \
+                 == np.array([False, False, False, False, False, False])).all()
+
+    def test_repr(self):
+        repr = '<ChannelBinAxis: 6 bins;\n range (np.int64(0), np.int64(6))>'
+        assert self.axis.__repr__() == repr
 
 
 class TestChannelBinAxisMultichannelBin(unittest.TestCase):
@@ -249,6 +266,10 @@ class TestChannelBinAxisMultichannelBin(unittest.TestCase):
         assert self.axis[1].range == (1, 2)
         assert self.axis[2].range == (3, 3)
 
+    def test_repr(self):
+        repr = '<ChannelBinAxis: 6 bins;\n range (np.int64(0), np.int64(6))>'
+        assert self.axis.__repr__() == repr
+
 
 class TestTimeBinAxis(unittest.TestCase):
     
@@ -265,6 +286,10 @@ class TestTimeBinAxis(unittest.TestCase):
 
     def test_tstops(self):
         assert (self.axis.tstops == self.hi).all()
+
+    def test_repr(self):
+        repr = '<TimeBinAxis: 4 bins;\n range (np.float64(0.0), np.float64(4.5))>'
+        assert self.axis.__repr__() == repr
     
 
 class TestEnergyBinAxis(unittest.TestCase):
@@ -273,6 +298,11 @@ class TestEnergyBinAxis(unittest.TestCase):
         self.lo = np.array([10., 50., 180., 320., 500.])
         self.hi = np.array([50., 180., 320., 500., 1000.])
         self.axis = EnergyBinAxis(self.lo, self.hi)
+    
+    def test_centroids(self):
+        centroids = [22.360680, 94.868330, 240.0, 400.0, 707.106781]
+        for i, c in enumerate(self.axis.centroids):
+            assert round(c, 6) == centroids[i]
     
     def test_scale(self):
         assert self.axis.scale == 'log'
@@ -283,3 +313,6 @@ class TestEnergyBinAxis(unittest.TestCase):
     def test_emax(self):
         assert (self.axis.emax == self.hi).all()
     
+    def test_repr(self):
+        repr = '<EnergyBinAxis: 5 bins;\n range (np.float64(10.0), np.float64(1000.0))>'
+        assert self.axis.__repr__() == repr
