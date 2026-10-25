@@ -196,6 +196,7 @@ class TestBinAxis(unittest.TestCase):
         repr = '<BinAxis: 6 bins;\n range (np.float64(0.0), np.float64(110.0))>'
         assert self.axis.__repr__() == repr
 
+
 class TestChannelBinAxis(unittest.TestCase):
     
     def setUp(self):

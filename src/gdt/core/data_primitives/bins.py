@@ -53,11 +53,7 @@ class BaseBins:
                  precalc_good_segments=True):
         
         self._axes = axes
-        
-        try:
-            self._counts = np.atleast_1d(np.asarray(counts))
-        except:
-            raise TypeError('counts must be an iterable')
+        self._counts = np.atleast_1d(np.asarray(counts))
         
         if self._counts.ndim != len(self._axes):
             raise ValueError('counts and axes must have the same dimensions')
@@ -70,10 +66,7 @@ class BaseBins:
         if count_uncerts is None:
             self._count_uncerts = np.sqrt(self._counts)
         else:
-            try:
-                self._count_uncerts = np.atleast_1d(np.asarray(count_uncerts))
-            except:
-                raise TypeError('count_uncerts must be an iterable')
+            self._count_uncerts = np.atleast_1d(np.asarray(count_uncerts))
             if self._count_uncerts.shape != self._counts.shape:
                 raise ValueError('count_uncerts must have the same shape as counts')
 
@@ -142,12 +135,12 @@ class BaseBins:
     @property
     def rates(self):
         """(np.array): The count rate of each bin; counts/width"""
-        return self.counts / self._compute_norm(self._axes, self._weights)
+        return self.counts / self._norm
 
     @property
     def rate_uncertainty(self):
         """(np.array): The count rate uncertainty of each bin"""
-        return self.count_uncertainty / self._compute_norm(self._axes, self._weights)
+        return self.count_uncertainty / self._norm
 
     @property
     def shape(self):
@@ -1005,6 +998,7 @@ class EnergyBins(ExposureBins):
             (:class:`EnergyBins`)
         """
         return super().sum(bins_list, atol=atol, sum_weights=True)     
+
 
 
 class BaseTimeSpectraBins(BaseExposureBins):

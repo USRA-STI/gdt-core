@@ -29,7 +29,9 @@
 import unittest
 import numpy as np
 from gdt.core.binning.binned import combine_by_factor
-from gdt.core.data_primitives.axes import BinAxis
+from gdt.core.data_primitives.axes import BinAxis, TimeBinAxis, EnergyBinAxis, \
+                                          ChannelBinAxis
+                          
 from gdt.core.data_primitives.bins import Bins, ExposureBins, ChannelBins, \
                                           TimeBins, EnergyBins, TimeEnergyBins, \
                                           TimeChannelBins
@@ -96,6 +98,13 @@ class TestBins(unittest.TestCase):
         assert len(cont_bins) == 2
         assert cont_bins[0].range == (0.0, 2.0)
         assert cont_bins[1].range == (2.5, 6.5)
+        
+        # don't precalculate contiguous segments
+        bins = Bins(self.counts, self.lo, self.hi, precalc_good_segments=False)
+        cont_bins = bins.contiguous_bins()
+        assert len(cont_bins) == 2
+        assert cont_bins[0].range == (0.0, 2.0)
+        assert cont_bins[1].range == (2.5, 6.5)
 
     def test_from_rates(self):
         bins = Bins.from_rates(self.bins.rates, self.bins.rate_uncertainty,
@@ -106,6 +115,10 @@ class TestBins(unittest.TestCase):
         assert (bins.count_uncertainty == self.bins.count_uncertainty).all()
         assert (bins.lo_edges == self.bins.lo_edges).all()
         assert (bins.hi_edges == self.bins.hi_edges).all()
+        
+        # not specifying edges or axes
+        with self.assertRaises(ValueError):
+            Bins.from_rates(self.bins.rates, self.bins.rate_uncertainty)
 
     def test_integrate(self):
         int_bin = self.bins.integrate()
@@ -115,6 +128,16 @@ class TestBins(unittest.TestCase):
         assert np.isclose(int_bin.count_uncertainty, 8.18535277, atol=1e-6)
         assert int_bin.lo_edges == 0.0
         assert int_bin.hi_edges == 6.5
+        
+        # invalid axis
+        with self.assertRaises(ValueError):
+            self.bins.integrate(axis=-2)
+        with self.assertRaises(ValueError):
+            self.bins.integrate(axis=2)
+            
+        # invalid start >= stop
+        with self.assertRaises(ValueError):
+            self.bins.integrate(start=3.0, stop=2.0)        
     
     def test_iter(self):
         
@@ -122,7 +145,20 @@ class TestBins(unittest.TestCase):
             assert bin.counts == self.counts[i]
             assert bin.lo_edges == self.lo[i]
             assert bin.hi_edges == self.hi[i]
+    
+    def test_iter_axis(self):
         
+        for i, bin in enumerate(self.bins.iter_axis(axis=0)):
+            assert bin.counts == self.counts[i]
+            assert bin.lo_edges == self.lo[i]
+            assert bin.hi_edges == self.hi[i]
+        
+        # invalid axis
+        with self.assertRaises(ValueError):
+            list(self.bins.iter_axis(axis=-1))            
+        with self.assertRaises(ValueError):
+            list(self.bins.iter_axis(axis=2))            
+
     def test_merge(self):
         
         counts = [5, 7, 8]
@@ -167,6 +203,32 @@ class TestBins(unittest.TestCase):
         with self.assertRaises(ValueError):
             bins_merged = Bins.merge([bins2, self.bins])
         
+        # invalid axis
+        with self.assertRaises(ValueError):
+            Bins.merge([self.bins, bins2], axis=2)
+        
+        # invalid object type on merge
+        counts = [0, 20, 12, 3, 20, 12]
+        exposure = [0.9, 0.8, 0.75, 0.75, 0.8, 0.8]
+        low = [0.0, 1.0, 2.5, 3.5, 4.5, 5.5]
+        high = [1.0, 2.0, 3.5, 4.5, 5.5, 6.5]
+        exp_bins = ExposureBins(counts, low, high, exposure)
+        with self.assertRaises(TypeError):
+            Bins.merge([self.bins, exp_bins])
+        with self.assertRaises(TypeError):
+            Bins.merge([exp_bins, self.bins])        
+
+        # invalid object type on sum
+        counts = [0, 20, 12, 3, 20, 12]
+        exposure = [0.9, 0.8, 0.75, 0.75, 0.8, 0.8]
+        low = [0.0, 1.0, 2.5, 3.5, 4.5, 5.5]
+        high = [1.0, 2.0, 3.5, 4.5, 5.5, 6.5]
+        exp_bins = ExposureBins(counts, low, high, exposure)
+        with self.assertRaises(TypeError):
+            Bins.sum([self.bins, exp_bins])
+        with self.assertRaises(TypeError):
+            Bins.sum([exp_bins, self.bins])        
+        
     def test_rebin(self):
         
         # rebin full range
@@ -204,6 +266,22 @@ class TestBins(unittest.TestCase):
         self.assertListEqual(rebinned.lo_edges.tolist(), [0.0, 1.0, 2.5, 3.5, 4.5, 5.5])
         self.assertListEqual(rebinned.counts.tolist(), [0, 20, 12, 3, 20, 12])
 
+        rebinned = self.bins.rebin(combine_by_factor, 2, stop=-10.0)
+        assert rebinned.size == 6        
+        self.assertListEqual(rebinned.hi_edges.tolist(), [1.0, 2.0, 3.5, 4.5, 5.5, 6.5])
+        self.assertListEqual(rebinned.lo_edges.tolist(), [0.0, 1.0, 2.5, 3.5, 4.5, 5.5])
+        self.assertListEqual(rebinned.counts.tolist(), [0, 20, 12, 3, 20, 12])
+
+        # incorrect start >= stop
+        with self.assertRaises(ValueError):
+            rebinned = self.bins.rebin(combine_by_factor, 2, start=5.0, stop=1.0)
+
+        # invalid axis
+        with self.assertRaises(ValueError):
+            self.bins.rebin(combine_by_factor, 2, axis=-1)
+        with self.assertRaises(ValueError):
+            self.bins.rebin(combine_by_factor, 2, axis=2)
+
     def test_slice(self):
         # middle slice       
         bins2 = self.bins.slice(1.3, 2.7)
@@ -229,6 +307,16 @@ class TestBins(unittest.TestCase):
         bins2 = self.bins.slice(-2.0, -1.0)
         assert bins2.range is None
 
+    def test_slice_axis(self):
+        bins2 = self.bins.slice_axis(1.3, 2.7)
+        assert bins2.range == (1.0, 3.5)
+        
+        # invalid axis
+        with self.assertRaises(ValueError):
+            self.bins.slice_axis(1.3, 2.7, axis=-1)
+        with self.assertRaises(ValueError):
+            self.bins.slice_axis(1.3, 2.7, axis=2)
+    
     def test_sum(self):
         
         bins2 = Bins(self.counts, self.lo, self.hi)
@@ -288,6 +376,33 @@ class TestBins(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             Bins(self.counts[1:], self.lo, self.hi)
+        
+        with self.assertRaises(ValueError):
+            Bins(self.counts)
+
+    def test_repr(self):
+        repr = '<Bins: 6 bins;\n range (np.float64(0.0), np.float64(6.5))>'
+        assert self.bins.__repr__() == repr
+
+
+class Test2DBins(unittest.TestCase):
+    
+    def setUp(self):
+        counts = [[50, 5, 10], [100, 10, 20], [10, 1, 2], [20, 2, 4]]
+        tstart = [0.0, 1.0, 3.0, 4.0]
+        tstop = [1.0, 2.0, 4.0, 5.0]
+        emin = [10.0, 50.0, 300.0]
+        emax = [50.0, 150., 500.0]
+        axes = (BinAxis(tstart, tstop), BinAxis(emin, emax))
+        self.bins = Bins(counts, axes=axes)
+    
+    def test_rates(self):
+        rates = np.array([[1.25, 0.05, 0.05],
+                          [2.50, 0.10, 0.10],
+                          [0.25, 0.01, 0.01],
+                          [0.50, 0.02, 0.02]]
+                )
+        assert (self.bins.rates == rates).all()
 
 
 class TestBinsWithCountUncerts(unittest.TestCase):
@@ -406,6 +521,10 @@ class TestExposureBins(unittest.TestCase):
         assert np.all(bins.lo_edges == self.bins.lo_edges)
         assert np.all(bins.hi_edges == self.bins.hi_edges)
         assert np.all(bins.exposure == self.bins.exposure)
+        
+        with self.assertRaises(ValueError):
+            ExposureBins.from_rates(self.bins.rates, self.bins.rate_uncertainty,
+                                    exposure=self.bins.exposure)
     
     def test_rebin(self):
 
@@ -571,6 +690,17 @@ class TestExposureBins(unittest.TestCase):
         with self.assertRaises(ValueError):
             ExposureBins(self.bins.counts, self.bins.lo_edges, 
                          self.bins.hi_edges, self.bins.exposure[1:])
+        
+        with self.assertRaises(ValueError):
+            ExposureBins(self.bins.counts, self.bins.lo_edges, 
+                         self.bins.hi_edges)
+
+        with self.assertRaises(ValueError):
+            ExposureBins(self.bins.counts, exposure=self.bins.exposure)
+
+    def test_repr(self):
+        repr = '<ExposureBins: 6 bins;\n range (np.float64(0.0), np.float64(6.5));\n 1 contiguous segments>'
+        assert self.bins.__repr__() == repr
 
 
 class TestExposureBinsWithCountUncerts(unittest.TestCase):
@@ -984,6 +1114,13 @@ class TestTimeBins(unittest.TestCase):
     def test_init(self):
         self.assertIsInstance(self.bins, TimeBins)
 
+    def test_integrate(self):
+        int_bin = self.bins.integrate()
+        assert len(int_bin) == 1
+        assert int_bin.counts == 35
+        assert int_bin.lo_edges == 0.0
+        assert int_bin.hi_edges == 4.5
+
     def test_from_rates(self):
         bins = TimeBins.from_rates(self.bins.rates, self.bins.rate_uncertainty,
                                    self.bins.lo_edges, self.bins.hi_edges,
@@ -1120,6 +1257,9 @@ class TestTimeEnergyBins(unittest.TestCase):
     def test_emin(self):
         self.assertListEqual(self.bins.emin.tolist(), [10., 50., 300.])
 
+    def test_energy_axis(self):
+        assert isinstance(self.bins.energy_axis, EnergyBinAxis)
+  
     def test_energy_centroids(self):
         vals = [22.36, 86.60, 387.30]
         centroids = self.bins.energy_centroids
@@ -1188,6 +1328,9 @@ class TestTimeEnergyBins(unittest.TestCase):
 
     def test_size(self):
         self.assertTupleEqual(self.bins.size, (4, 3))
+    
+    def test_time_axis(self):
+        assert isinstance(self.bins.time_axis, TimeBinAxis)
     
     def test_time_centroids(self):
         self.assertListEqual(self.bins.time_centroids.tolist(), 
@@ -1482,6 +1625,11 @@ class TestTimeEnergyBins(unittest.TestCase):
         assert np.all(bins.exposure == self.bins.exposure)
         assert np.all(bins.emin == self.bins.emin)
         assert np.all(bins.emin == self.bins.emin)
+        
+        with self.assertRaises(ValueError):
+            TimeEnergyBins.from_rates(self.bins.rates, 
+                                      self.bins.rate_uncertainty,
+                                      exposure=self.bins.exposure)
 
     def test_merge_energy(self):
         
@@ -1521,6 +1669,13 @@ class TestTimeEnergyBins(unittest.TestCase):
             bins_merged = TimeEnergyBins.merge_energy([self.bins, bins2])
         with self.assertRaises(ValueError):
             bins_merged = TimeEnergyBins.merge_energy([bins2, self.bins])
+
+        # non_matching edges on merge
+        bins2 = TimeEnergyBins(counts, self.bins.tstart-0.5, 
+                               self.bins.tstop-0.5, self.bins.exposure, emin, 
+                               emax)
+        with self.assertRaises(ValueError):
+            TimeEnergyBins.merge_energy([self.bins, bins2])
 
     def test_merge_time(self):
         
@@ -1624,6 +1779,13 @@ class TestTimeEnergyBins(unittest.TestCase):
                            self.bins.tstop, self.bins.exposure, 
                            self.bins.emin, self.bins.emax, quality=[0, 0])
 
+    def test_repr(self):
+        repr = '<TimeEnergyBins: 4 time bins;\n time range (np.float64(0.0), ' \
+               'np.float64(5.0));\n 2 time segments;\n 3 energy bins;\n energy' \
+               ' range (np.float64(10.0), np.float64(500.0));\n 2 energy segments>'
+        
+        assert self.bins.__repr__() == repr
+
 
 class TestTimeEnergyBinsSingleChannel(unittest.TestCase):
     
@@ -1674,6 +1836,9 @@ class TestTimeChannelBins(unittest.TestCase):
     def test_chan_nums(self):
         self.assertListEqual(self.bins.chan_nums.tolist(), [0, 1, 3])
 
+    def test_channel_axis(self):
+        assert isinstance(self.bins.channel_axis, ChannelBinAxis)
+    
     def test_channel_range(self):
         self.assertTupleEqual(self.bins.channel_range, (0, 3))
     
@@ -2035,6 +2200,11 @@ class TestTimeChannelBins(unittest.TestCase):
         assert np.all(bins.exposure == self.bins.exposure)
         assert np.all(bins.chan_nums == self.bins.chan_nums)
         
+        with self.assertRaises(ValueError):
+            TimeChannelBins.from_rates(self.bins.rates, 
+                                       self.bins.rate_uncertainty,
+                                       exposure=self.bins.exposure)
+        
     def test_merge_channels(self):
         
         counts = [[10, 20], [10, 20], [10, 20], [10, 20]]        
@@ -2159,6 +2329,15 @@ class TestTimeChannelBins(unittest.TestCase):
             TimeChannelBins(self.bins.counts, self.bins.tstart, 
                            self.bins.tstop, self.bins.exposure, 
                            self.bins.chan_nums, quality=[0, 0])
+        
+        with self.assertRaises(ValueError):
+            TimeChannelBins(self.bins.counts, exposure=self.bins.exposure)
+
+    def test_repr(self):
+        repr = '<TimeChannelBins: 4 time bins;\n time range (np.float64(0.0),' \
+               ' np.float64(5.0));\n 2 time segments;\n 3 channels;\n channel' \
+               ' range (np.int64(0), np.int64(3));\n 2 channel segments>'
+        assert self.bins.__repr__() == repr
 
 
 class TestTimeChannelBinsSingleChannel(unittest.TestCase):
