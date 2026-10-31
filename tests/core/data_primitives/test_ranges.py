@@ -36,6 +36,11 @@ class TestRange(unittest.TestCase):
     def setUp(self):
         self.range = Range(0.0, 10.0)
     
+    def test_init_swapped(self):
+        range2 = Range(10.0, 0.0)
+        assert range2.low == self.range.low
+        assert range2.high == self.range.high
+    
     def test_center(self):
         self.assertEqual(self.range.center, 5.0)
     
@@ -107,6 +112,9 @@ class TestRange(unittest.TestCase):
         range2 = Range(1.0, 10.0)
         self.assertFalse(range2 == self.range)
         self.assertFalse(self.range == range2)
+        
+        # incorrect object type
+        assert not self.range == 1.0
 
     def test_translate_negative(self):
         range2 = self.range.translate(-5.0)
@@ -115,7 +123,10 @@ class TestRange(unittest.TestCase):
     def test_translate_positive(self):
         range2 = self.range.translate(5.0)
         self.assertTupleEqual(range2.as_tuple(), (5.0, 15.0))
-        
+
+    def test__repr__(self):
+        assert repr(self.range) == '<Range: (0.0, 10.0)>'        
+
 
 class TestTimeRange(unittest.TestCase):
     
@@ -159,3 +170,23 @@ class TestEnergyRange(unittest.TestCase):
             range = EnergyRange(1.0, '')
         
 
+class TestChannelRange(unittest.TestCase):
+
+    def setUp(self):
+        self.range = ChannelRange(0, 128)
+    
+    def test_chan_hi(self):
+        assert self.range.chan_hi == 128
+    
+    def test_chan_lo(self):
+        assert self.range.chan_lo == 0
+    
+    def test_num_chans(self):
+        assert self.range.num_chans == 129
+    
+    def test_init_errors(self):
+        with self.assertRaises(ValueError):
+            ChannelRange(-2, 128)
+
+        with self.assertRaises(ValueError):
+            ChannelRange(128, -2)
