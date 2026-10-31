@@ -26,6 +26,7 @@
 # implied. See the License for the specific language governing permissions and limitations under the
 # License.
 #
+from bisect import bisect_left, bisect_right
 import numpy as np
 from .ranges import Range, TimeRange, EnergyRange
 
@@ -42,9 +43,7 @@ class Intervals():
     """
     _range_class = Range
     def __init__(self, interval=None):
-        self._intervals = None
-        if interval is not None:
-            self._intervals = [interval]
+        self._intervals = [interval] if interval is not None else []
 
     @property
     def intervals(self):
@@ -59,18 +58,16 @@ class Intervals():
     @property
     def range(self):
         """(float, float): The full range spanned by the intervals"""
-        if self.num_intervals > 0:
-            return (self._intervals[0].as_tuple()[0],
-                    self._intervals[-1].as_tuple()[1])
-
+        if self._intervals:
+            return (self._intervals[0]._low, self._intervals[-1]._high)
+ 
     def as_list(self):
         """Return the intervals as a list of tuples.
         
         Returns:     
             [(float, float), ...]
         """
-        interval_list = [interval.as_tuple() for interval in self._intervals]
-        return interval_list
+        return [interval.as_tuple() for interval in self._intervals]
 
     def contains(self, value, inclusive=True):
         """Determine if the intervals contains a value.
@@ -84,18 +81,27 @@ class Intervals():
         Returns:           
             bool: True if the value is in the intervals, False otherwise
         """
-        test = [interval.contains(value, inclusive=inclusive) for interval \
-                in self._intervals]
-        return any(test)
-
+        # empty set
+        if not self._intervals:
+            return False
+        
+        idx = bisect_right(self._intervals, value, key=lambda r: r._low) - 1
+        if idx >= 0 and self._intervals[idx].contains(value, inclusive=inclusive):
+            return True
+        
+        # if value is on boundary of non-continguous intervals
+        if inclusive and idx + 1 < len(self._intervals):
+            return self._intervals[idx + 1].contains(value, inclusive=True)
+        
+        return False
+        
     def high_edges(self):
         """Return a list of the high edges.
         
         Returns:     
             (list)
         """
-        edges = [interval._high for interval in self._intervals]
-        return edges
+        return [interval._high for interval in self._intervals]
 
     def index(self, value):
         """Return the index of the interval that contains the value.
@@ -110,9 +116,16 @@ class Intervals():
         Returns:
             (int)
         """
-        for i, interval in enumerate(self._intervals):
-            if interval.contains(value, inclusive=True):
-                return i
+        # empty set
+        if not self._intervals:
+            return None
+        
+        idx = bisect_left(self._intervals, value, key=lambda r: r._high)
+        if idx < len(self._intervals) and self._intervals[idx].contains(value,
+                                                                inclusive=True):
+            return idx
+        
+        return None
 
     def insert(self, interval):
         """Insert a new interval
@@ -120,45 +133,46 @@ class Intervals():
         Args:
             interval (:class:`Range`): The interval to insert
         """
-
-        # if interval is a duplicate, then skip
-        for _interval in self._intervals:
-            if interval == _interval:
-                return
-
-        # where the new range should be inserted
-        idx = [i for i, j in enumerate(self._intervals) if
-               j._low <= interval._low]
-
-        # determine if there is overlap with the lower bounding range, and if 
-        # so, then merge
-        if len(idx) != 0:
-            idx = idx[-1]
-            if self._intervals[idx].contains(interval._low, inclusive=False):
-                the_range = self._intervals.pop(idx)
-                interval = type(interval).union(the_range, interval)
-            else:
-                idx += 1
+        
+        # empty set
+        if not self._intervals:
+            self._intervals.append(interval)
+            return
+        
+        low, high = interval._low, interval._high
+        
+        # find the first existing interval where _high > low
+        start = bisect_right(self._intervals, low, key=lambda r: r._high)
+        
+        # find the first existing interval where _low >= high
+        end = bisect_left(self._intervals, high, key=lambda r: r._low)
+                
+        if start < end:
+            # do nothing on duplicate insertion
+            if start + 1 == end and self._intervals[start] == interval:
+                return 
+            
+            # overlaps multiple existing intervals or is contained inside 
+            # existing interval; merge
+            new_low = min(low, self._intervals[start]._low)
+            new_high = max(high, self._intervals[end - 1]._high)
+            merged = type(interval)._from_ordered(new_low, new_high)
+            self._intervals[start:end] = [merged]
         else:
-            idx = 0
-
-        # determine if there is overlap with the upper bounding range, and if 
-        # so, then merge
-        if idx < len(self._intervals):
-            if self._intervals[idx].contains(interval._high):
-                the_range = self._intervals.pop(idx)
-                interval = type(interval).union(the_range, interval)
-
-        self._intervals.insert(idx, interval)
-
+            # do nothing on duplicate insertion, zero-width interval
+            if end < len(self._intervals) and self._intervals[end] == interval:
+                return
+            
+            # new, non-overlapping interval
+            self._intervals.insert(start, interval)
+        
     def low_edges(self):
         """Return a list of the low edges.
         
         Returns:     
             (list)
         """
-        edges = [interval._low for interval in self._intervals]
-        return edges
+        return [interval._low for interval in self._intervals]
 
     @classmethod
     def from_bounds(cls, low_bounds, high_bounds):
@@ -171,16 +185,16 @@ class Intervals():
         Returns:           
             :class:`Intervals`
         """
-        low_bounds = np.asarray(low_bounds).flatten()
-        high_bounds = np.asarray(high_bounds).flatten()
-        num = low_bounds.size
-        if num != high_bounds.size:
+        low_arr = np.asarray(low_bounds).ravel()
+        high_arr = np.asarray(high_bounds).ravel()
+        if low_arr.size != high_arr.size:
             raise ValueError('low_bounds and high_bounds must be of same size')
-
-        intervals = [cls._range_class(low_bounds[i], high_bounds[i]) \
-                     for i in range(num)]
-        obj = cls(intervals[0])
-        obj._intervals = intervals
+        
+        range_cls = cls._range_class
+        obj = cls()
+        obj._intervals = [range_cls(lo, hi) for lo, hi in zip(low_arr.tolist(),
+                                                              high_arr.tolist())
+                         ]
         return obj
 
     @classmethod
@@ -193,9 +207,9 @@ class Intervals():
         Returns:           
             :class:`Intervals`
         """
-        intervals = [cls._range_class(*interval) for interval in interval_list]
-        obj = cls(intervals[0])
-        obj._intervals = intervals
+        range_cls = cls._range_class
+        obj = cls()
+        obj._intervals = [range_cls(*interval) for interval in interval_list]
         return obj
 
     @classmethod
@@ -210,25 +224,29 @@ class Intervals():
         Returns:
             :class:`Intervals`
         """
-        if intervals1.range[0] <= intervals2.range[0]:
-            _intervals1 = intervals1
-            _intervals2 = intervals2
-        else:
-            _intervals1 = intervals2
-            _intervals2 = intervals1
-
+        _intervals1 = intervals1._intervals
+        _intervals2 = intervals2._intervals
         new_intervals = []
-        for interval1 in _intervals1.intervals:
-            for interval2 in _intervals2.intervals:
-                if not interval1.contains(interval2._low) and \
-                   not interval1.contains(interval2._high):
-                    continue
-                new_intervals.append(cls._range_class.intersection(interval1,
-                                                                   interval2))
+        range_cls = cls._range_class
+        
+        i = j = 0
+        n1, n2 = len(_intervals1), len(_intervals2)
+        while i < n1 and j < n2:
+            iv1, iv2 = _intervals1[i], _intervals2[j]
+            low = iv1._low if iv1._low > iv2._low else iv2._low
+            high = iv1._high if iv1._high < iv2._high else iv2._high
+            if low <= high:
+                new_intervals.append(range_cls(low, high))
+            
+            if iv1._high < iv2._high:
+                i += 1
+            else:
+                j += 1
+        
         obj = cls()
         obj._intervals = new_intervals
         return obj
-
+    
     @classmethod
     def merge(cls, intervals1, intervals2):
         """Return a new Intervals object that is a merge of two existing 
@@ -241,25 +259,51 @@ class Intervals():
         Returns:
             (:class:`Intervals`)
         """
-        interval_list = intervals1.as_list()
-        interval_list.extend(intervals2.as_list())
-        interval_list = sorted(interval_list)
-        obj = cls(cls._range_class(*interval_list.pop(0)))
-        for interval in interval_list:
-            obj.insert(cls._range_class(*interval))
+        combined = sorted(intervals1._intervals + intervals2._intervals, 
+                          key=lambda r: (r._low, r._high))
+        obj = cls()
+        
+        # intervals1 and intervals2 are both empty
+        if not combined:
+            return obj
+        
+        range_cls = cls._range_class
+        merged = [combined[0]]
+        for current in combined[1:]:
+            prev = merged[-1]
+            # skip duplicate intervals
+            if current == prev:
+                continue
+           
+            # merge overlapping intervals
+            if current._low < prev._high:
+                # extends previous interval, otherwise it is contained within
+                # previous interval, in which case we ignore
+                if current._high > prev._high:
+                    merged[-1] = range_cls(prev._low, current._high)
+            # new interval that does not overlap previous interval
+            else:
+                merged.append(current)
+        
+        obj._intervals = merged
         return obj
 
-    def __repr__(self):
-        s = '<{0}: {1} intervals; range {2}>'.format(self.__class__.__name__,
-                                                     self.num_intervals,
-                                                     self.range)
-        return s
+    def __len__(self):
+        return len(self._intervals)
+    
+    def __iter__(self):
+        return iter(self._intervals)
 
     def __getitem__(self, index):
-        if index > self.num_intervals-1:
-            raise KeyError('Requested {0}th interval and only {1} intervals '\
-                           'exist'.format(index, self.num_intervals))
-        return self._intervals[index]
+        try:
+            return self._intervals[index]
+        except IndexError:
+            raise IndexError(f'Requested {index}th interval and only '\
+                             f'{self.num_intervals} intervals exist') from None
+
+    def __repr__(self):
+        return f'<{self.__class__.__name__}: {self.num_intervals} intervals; '\
+               f'range {self.range}>'
 
 
 class Gti(Intervals):
@@ -286,29 +330,26 @@ class Gti(Intervals):
         Returns:           
             :class:`Gti`: The new GTI object
         """
-        times = np.asarray(times)
-        mask = np.asarray(mask)
-
-        # split a boolean mask array into segments based on True/False
-        indices = np.nonzero(mask[1:] != mask[:-1])[0] + 1
-        time_segs = np.split(times, indices)
-        mask_segs = np.split(mask, indices)
-
-        # retrieve the start and stop times for the "on" intervals
-        segs = []
-        numsegs = len(indices) + 1
-        for i in range(numsegs):
-            if mask_segs[i][0]:
-                segs.append((time_segs[i][0], time_segs[i][-1]))
-
-        # if mask is all True or all False
-        if len(segs) == 0:
-            if mask[0]:
-                segs = [(times.min(), times.max())]
-            else:
-                return None
-
-        return cls.from_list(segs)
+        times = np.asarray(times).ravel()
+        mask = np.asarray(mask, dtype=bool).ravel()
+        
+        if mask.size == 0 or not np.any(mask):
+            return Gti()
+        
+        # pad with False on both ends to detect True segment boundaries
+        padded = np.empty(mask.size + 2, dtype=bool)
+        padded[0] =  False
+        padded[1:-1] = mask
+        padded[-1] = False
+        
+        transitions = np.flatnonzero(padded[1:] != padded[:-1])
+        starts = times[transitions[0::2]].tolist()
+        stops = times[transitions[1::2] - 1].tolist()
+        
+        obj = cls()
+        obj._intervals = [TimeRange(start, stop) for start, stop in \
+                          zip(starts, stops)]
+        return obj
 
 
 class Ebounds(Intervals):
