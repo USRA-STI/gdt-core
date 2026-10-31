@@ -26,9 +26,9 @@
 # implied. See the License for the specific language governing permissions and limitations under the
 # License.
 #
-import numpy as np
+import math
 
-__all__ = ['ChannelRange', 'ChannelRange', 'Range', 'TimeRange', 'EnergyRange']
+__all__ = ['ChannelRange', 'Range', 'TimeRange', 'EnergyRange']
 
 
 class Range():
@@ -38,6 +38,8 @@ class Range():
         low (float): The low end of the range
         high (float): The high end of the range
     """
+    __slots__ = ('_low', '_high')
+    
     def __init__(self, low, high):
         if high >= low:
             self._low = low
@@ -49,7 +51,7 @@ class Range():
     @property
     def center(self):
         """(float): The center of the range"""
-        return (self._high + self._low) / 2.0
+        return (self._high + self._low) * 0.5
     
     @property
     def high(self):
@@ -85,11 +87,9 @@ class Range():
             bool: True if the value is in the range, False otherwise
         """
         if inclusive:
-            test = (value <= self._high) and (value >= self._low)
-        else:
-            test = (value < self._high) and (value > self._low)
-        
-        return test
+            return self._low <= value <= self._high
+
+        return self._low < value < self._high
 
     @classmethod
     def intersection(cls, range1, range2):
@@ -104,22 +104,13 @@ class Range():
         Returns:           
             :class:`Range`: The intersected range
         """
-        # test if one low is inside the other range
-        if range1.contains(range2._low):
-            lower = range1
-            upper = range2
-        elif range2.contains(range1._low):
-            lower = range2
-            upper = range1
-        else:
+        low = range1._low if range1._low > range2._low else range2._low
+        high = range1._high if range1._high < range2._high else range2._high
+        if low > high:
             return None
-
-        # do the merge
-        low = upper._low
-        high = np.min((lower._high, upper._high))
-        obj = cls(low, high)
-        return obj
-
+        
+        return cls._from_ordered(low, high)
+        
     @classmethod
     def union(cls, range1, range2):
         """Return a new Range that is the union of two input Ranges
@@ -131,9 +122,9 @@ class Range():
         Returns:           
             :class:`Range`: The unionized range
         """
-        low = np.min((range1._low, range2._low))
-        high = np.max((range1._high, range2._high))
-        obj = cls(low, high)
+        low = range1._low if range1._low < range2._low else range2._low
+        high = range1._high if range1._high > range2._high else range2._high
+        obj = cls._from_ordered(low, high)
         return obj
 
     def translate(self, value):
@@ -148,21 +139,30 @@ class Range():
         return self.__class__(self._low + value, self._high + value)
 
     def __eq__(self, other):
+        if not isinstance(other, Range):
+            return False
         return (self._low == other._low) and (self._high == other._high)
 
     def __repr__(self):
-        return '<{0}: ({1}, {2})>'.format(self.__class__.__name__, self._low,
-                                         self._high)
+        return f'<{self.__class__.__name__}: ({self._low}, {self._high})>'
 
-    def _assert_float(self, value):
+    @staticmethod
+    def _assert_float(value):
         try:
-            value = float(value)
-        except:
+            return float(value)
+        except (ValueError, TypeError):
             raise TypeError('value must be a float')
-        return value
+
+    @classmethod
+    def _from_ordered(cls, low, high):
+        """Fast internal constructor when low <= high and types are already 
+        valid."""
+        obj = cls.__new__(cls)
+        obj._low = low
+        obj._high = high
+        return obj
 
 
-# mark: TODO: add units to TimeRange/EnergyRange
 class TimeRange(Range):
     """A primitive class defining a time range
     
@@ -170,10 +170,10 @@ class TimeRange(Range):
         tstart (float): The start time of the range
         tstop (float): The end time of the range
     """
+    __slots__ = ()
+    
     def __init__(self, tstart, tstop):
-        tstart = self._assert_float(tstart)
-        tstop = self._assert_float(tstop)
-        super().__init__(tstart, tstop)
+        super().__init__(self._assert_float(tstart), self._assert_float(tstop))
 
     @property
     def duration(self):
@@ -200,9 +200,7 @@ class EnergyRange(Range):
         emax (float): The high end of the energy range
     """
     def __init__(self, emin, emax):
-        emin = self._assert_float(emin)
-        emax = self._assert_float(emax)
-        super().__init__(emin, emax)
+        super().__init__(self._assert_float(emin), self._assert_float(emax))
 
     @property
     def emax(self):
@@ -217,7 +215,7 @@ class EnergyRange(Range):
     @property
     def log_center(self):
         """log_center (float): The logarithmic center of the energy range"""
-        return np.sqrt(self.emin * self.emax)
+        return math.sqrt(self._low * self._high)
 
 
 class ChannelRange(Range):
@@ -228,9 +226,7 @@ class ChannelRange(Range):
         chan_hi (int): The high end of the channel range
     """    
     def __init__(self, chan_lo, chan_hi):
-        super().__init__(chan_lo, chan_hi)
-        self._low = int(self._low)
-        self._high = int(self._high)
+        super().__init__(int(chan_lo), int(chan_hi))
         
         if self._low < 0:
             raise ValueError('chan_lo and chan_hi must be non-negative')
@@ -242,7 +238,7 @@ class ChannelRange(Range):
 
     @property
     def chan_lo(self):
-        """(int): The loe end of the channel range"""        
+        """(int): The low end of the channel range"""        
         return self._low
     
     @property
