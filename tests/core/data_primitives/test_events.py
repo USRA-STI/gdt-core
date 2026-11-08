@@ -42,6 +42,7 @@ from gdt.core.data_primitives.events import ChannelEventList, EnergyEventList, \
 from gdt.core.data_primitives.intervals import Ebounds, Gti
 from gdt.core.data_primitives.ranges import TimeRange
 
+
 class TestChannelEventList(unittest.TestCase):
     
     def setUp(self):
@@ -701,6 +702,13 @@ class TestPixelChannelEventList(unittest.TestCase):
         # zero-size
         assert PixelChannelEventList().dety_range is None
     
+    def test_integrate_pixels(self):
+        ev2 = self.ev.integrate_pixels(detx_range=(0, 4), dety_range=(0,4))
+        assert isinstance(ev2, ChannelEventList)
+        assert ev2.size == 2
+        assert (ev2.times == [3.185, 3.512]).all()
+        assert (ev2.channels == [2, 3]).all()
+            
     def test_pixel_slice(self):
         ev2 = self.ev.pixel_slice(detx_range=(0, 4), dety_range=(0, 4))
         assert ev2.size == 2
@@ -736,7 +744,14 @@ class TestPixelEnergyEventList(unittest.TestCase):
         assert self.ev.dety_range == (0, 8)
         # zero-size
         assert PixelChannelEventList().dety_range is None
-    
+
+    def test_integrate_pixels(self):
+        ev2 = self.ev.integrate_pixels(detx_range=(0, 4), dety_range=(0,4))
+        assert isinstance(ev2, EnergyEventList)
+        assert ev2.size == 2
+        assert (ev2.times == [3.185, 3.512]).all()
+        assert (ev2.energies == [667.441, 636.760]).all()
+        
     def test_pixel_slice(self):
         ev2 = self.ev.pixel_slice(detx_range=(0, 4), dety_range=(0, 4))
         assert ev2.size == 2
@@ -775,6 +790,19 @@ class TestSkyChannelEventList(unittest.TestCase):
         # zero-size
         assert SkyChannelEventList().ra_range is None
 
+    def test_integrate_sky(self):
+        ev2 = self.ev.integrate_sky(ra_range=(30.0, 32.0), dec_range=(0.0, 3.0))
+        assert isinstance(ev2, ChannelEventList)
+        assert ev2.size == 2
+        assert (ev2.times == [7.790, 9.726]).all()
+        assert (ev2.channels == [2, 2]).all()
+        
+        ev2 = self.ev.integrate_sky(ra_center=35.0, dec_center=0.0, radius=1.0)
+        assert isinstance(ev2, ChannelEventList)
+        assert ev2.size == 1
+        assert ev2.times[0] == 3.185
+        assert ev2.channels[0] == 2
+       
     def test_sky_slice(self):
         ev2 = self.ev.sky_slice(ra_range=(30.0, 32.0), dec_range=(0.0, 3.0))
         assert ev2.size == 2
@@ -820,6 +848,19 @@ class TestSkyEnergyEventList(unittest.TestCase):
         # zero-size
         assert SkyEnergyEventList().ra_range is None
 
+    def test_integrate_sky(self):
+        ev2 = self.ev.integrate_sky(ra_range=(30.0, 32.0), dec_range=(0.0, 3.0))
+        assert isinstance(ev2, EnergyEventList)
+        assert ev2.size == 2
+        assert (ev2.times == [7.790, 9.726]).all()
+        assert (ev2.energies == [760.264, 726.079]).all()
+        
+        ev2 = self.ev.integrate_sky(ra_center=35.0, dec_center=0.0, radius=1.0)
+        assert isinstance(ev2, EnergyEventList)
+        assert ev2.size == 1
+        assert ev2.times[0] == 3.185
+        assert ev2.energies[0] == 667.441
+       
     def test_sky_slice(self):
         ev2 = self.ev.sky_slice(ra_range=(30.0, 32.0), dec_range=(0.0, 3.0))
         assert ev2.size == 2

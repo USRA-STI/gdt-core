@@ -332,6 +332,22 @@ class BaseEventList:
             setattr(obj, attr, copy.deepcopy(getattr(self, attr, None)))
         return obj
 
+    def _reproject_to_class(self, target_cls, events_slice=None):
+        """Reproject the current event list into a lower dimensional event 
+        list class"""
+        
+        source = self._events if events_slice is None else events_slice
+        new_events = np.empty(source.size, dtype=list(target_cls._fields))
+        for name, _ in target_cls._fields:
+            new_events[name] = source[name]
+        
+        obj = target_cls(events=new_events)
+        for attr in target_cls._meta_attrs:
+            if hasattr(self, attr):
+                setattr(obj, attr, copy.deepcopy(getattr(self, attr, None)))
+        
+        return obj
+    
     def __add__(self, other):
         return self.merge([self, other])
     
@@ -844,6 +860,23 @@ class PixelEventMixin:
             return int(self.dety.min()), int(self.dety.max())
         return None
     
+    def integrate_pixels(self, detx_range=None, dety_range=None):
+        """Integrates over pixel coordinates and returns a new event list.
+        
+        Args:
+            detx_range (2-tuple, optional): (min, max) of the box along the X
+                                            axis.  If not specified, uses the 
+                                            full range.
+            dety_range (2-tuple, optional): (min, max) of the box along the Y
+                                            axis.  If not specified, uses the 
+                                            full range.
+        
+        Returns:
+            (self)
+        """
+        sliced = self.pixel_slice(detx_range=detx_range, dety_range=dety_range)
+        return sliced._reproject_to_class(self._spectral_event_class)
+    
     def pixel_slice(self, detx_range=None, dety_range=None):
         """Slice events by a bounding box in (DETX, DETY).  The box is defined
         by the (min, max) range over DETX and DETY.
@@ -893,27 +926,7 @@ class SkyEventMixin:
         if self.size > 0:
             return float(self.dec.min()), float(self.dec.max())
         return None
-    
-    def sky_slice(self, ra_range=None, dec_range=None):
-        """Slice events by a bounding box in (RA, Dec).  The box is defined
-        by the (min, max) range over RA and Dec.
-        
-        Args:
-            ra_range (2-tuple, optional): (min, max) of the box along RA. If not 
-                                          specified, uses the full range.
-            dec_range (2-tuple, optional): (min, max) of the box along Dec. If 
-                                            not specified, uses the full range.
-        
-        Returns:
-            (self)
-        """
-        mask = np.ones(self.size, dtype=bool)
-        if ra_range is not None:
-            mask &= (self.ra >= ra_range[0]) & (self.ra <= ra_range[1])
-        if dec_range is not None:
-            mask &= (self.dec >= dec_range[0]) & (self.dec <= dec_range[1])
-        return self._from_events(self._events[mask])
-    
+
     def cone_slice(self, ra_center, dec_center, radius):
         """Slice events within a radius of (`ra_center`, `dec_center`).
         
@@ -937,6 +950,51 @@ class SkyEventMixin:
         
         return self._from_events(self._events[sep_deg <= radius])
         
+    def integrate_sky(self, ra_range=None, dec_range=None, ra_center=None, 
+                      dec_center=None, radius=None):
+        """Integrates over sky coordinates and returns a new event list.
+        Can filter by either `ra_range` and `dec_range` or by a cone
+        (`ra_center`, `dec_center`, `radius`).
+        
+        Args:
+            ra_range (2-tuple, optional): (min, max) of the box along RA. If not 
+                                          specified, uses the full range.
+            dec_range (2-tuple, optional): (min, max) of the box along Dec. If 
+                                            not specified, uses the full range.
+            ra_center (float, optional): The center RA in decimal degrees
+            dec_center (float, optional): The center Dec in decimal degrees
+            radius (float, optional): The cone radius in decimal degrees.
+
+        Returns:
+            (self)
+        """
+        if ra_range is not None or dec_range is not None:
+            sliced = self.sky_slice(ra_range=ra_range, dec_range=dec_range)
+        if all(x is not None for x in (ra_center, dec_center, radius)):
+            sliced = self.cone_slice(ra_center, dec_center, radius)
+
+        return sliced._reproject_to_class(self._spectral_event_class)
+    
+    def sky_slice(self, ra_range=None, dec_range=None):
+        """Slice events by a bounding box in (RA, Dec).  The box is defined
+        by the (min, max) range over RA and Dec.
+        
+        Args:
+            ra_range (2-tuple, optional): (min, max) of the box along RA. If not 
+                                          specified, uses the full range.
+            dec_range (2-tuple, optional): (min, max) of the box along Dec. If 
+                                            not specified, uses the full range.
+        
+        Returns:
+            (self)
+        """
+        mask = np.ones(self.size, dtype=bool)
+        if ra_range is not None:
+            mask &= (self.ra >= ra_range[0]) & (self.ra <= ra_range[1])
+        if dec_range is not None:
+            mask &= (self.dec >= dec_range[0]) & (self.dec <= dec_range[1])
+        return self._from_events(self._events[mask])
+    
 
 class PixelChannelEventList(PixelEventMixin, ChannelEventList):
     """Event list tracking time, energy channel, and detector pixel coordinates
@@ -950,6 +1008,7 @@ class PixelChannelEventList(PixelEventMixin, ChannelEventList):
         events (np.ndarray, optional): A structured array of events
     """
     _fields = (('TIME', float), ('PHA', int), ('DETX', int), ('DETY', int))
+    _spectral_event_class = ChannelEventList
 
     def __init__(self, times=None, channels=None, detx=None, dety=None, 
                  ebounds=None, events=None, **kwargs):
@@ -968,6 +1027,7 @@ class PixelEnergyEventList(PixelEventMixin, EnergyEventList):
         events (np.ndarray, optional): A structured array of events
     """
     _fields = (('TIME', float), ('ENERGY', float), ('DETX', int), ('DETY', int))
+    _spectral_event_class = EnergyEventList
            
     def __init__(self, times=None, energies=None, detx=None, dety=None, 
                  events=None, **kwargs):
@@ -987,6 +1047,7 @@ class SkyChannelEventList(SkyEventMixin, ChannelEventList):
         events (np.ndarray, optional): A structured array of events
     """
     _fields = (('TIME', float), ('PHA', int), ('RA', float), ('DEC', float))
+    _spectral_event_class = ChannelEventList
 
     def __init__(self, times=None, channels=None, ra=None, dec=None, 
                  ebounds=None, events=None, **kwargs):
@@ -1005,6 +1066,7 @@ class SkyEnergyEventList(SkyEventMixin, EnergyEventList):
         events (np.ndarray, optional): A structured array of events
     """
     _fields = (('TIME', float), ('ENERGY', float), ('RA', float), ('DEC', float))
+    _spectral_event_class = EnergyEventList
 
     def __init__(self, times=None, energies=None, ra=None, dec=None, 
                  events=None, **kwargs):
