@@ -30,7 +30,8 @@ import copy
 import numpy as np
 from .bins import Bins, ChannelBins, EnergyBins, TimeBins, TimeChannelBins, \
                   TimeEnergyBins
-from .intervals import Ebounds, Intervals
+from .intervals import Ebounds, Intervals, Gti
+from .ranges import TimeRange
 
 __all__ = ['EventList', 'ChannelEventList', 'EnergyEventList', 
            'PixelChannelEventList', 'PixelEnergyEventList', 
@@ -120,55 +121,6 @@ class BaseEventList:
         """(float, float): The range of times in the event list"""
         if self.size > 0:
             return float(self.times.min()), float(self.times.max())
-
-    def to_lightcurve(self, method, *args, tstart=None, tstop=None, 
-                      event_deadtime=0.0, overflow_deadtime=0.0, **kwargs):
-        """Bin the event list in time given a binning function and return a
-        a 1D :class:`TimeBins` lightcurve.
-        
-        The binning function should take as input an array of times as well
-        as a tstart and tstop keywords for partial list binning.  Additional 
-        arguments and keyword arguments specific to the function are allowed.
-        The function should return an array of time edges for the bins, such
-        that, for `n` bins, there are `n` + 1 edges.
-        
-        Args:
-            method (<function>): A binning function
-            *args: Arguments to be passed to the binning function
-            tstart (float, optional): 
-                If set, defines the start time of the event list to be binned, 
-                otherwise binning will begin at the time of the first event.
-            tstop (float, optional): 
-                If set, defines the end time of the event list to be binned, 
-                otherwise binning will end at the time of the last event.
-            event_deadtime (float, optional): The deadtime per event in seconds. 
-                                              Default is 0.
-            overflow_deadtime (float, optional): 
-                The deadtime per event in the overflow channel in seconds. 
-                Default is 0.
-            **kwargs: Options to be passed to the binning function
-        
-        Returns:
-            (:class:`TimeBins`)
-        """
-        if tstart is None:
-            tstart = self.time_range[0]
-        if tstop is Nine:
-            tstop = self.time_range[1]
-        
-        mask = (self.times >= tstart) & (self.times <= tstop)
-        bin_times = self.times[mask]
-        kwargs['tstart'] = tstart
-        kwargs['tstop'] = tstop
-        
-        time_edges = method(bin_times, *args, **kwargs)
-        counts = np.histogram(bin_times, bins=time_edges)[0]
-        lo_edges = time_edges[:-1]
-        hi_edges = time_edges[1:]
-        exposure = (hi_edges - lo_edges) - (counts * event_deadtime)
-        
-        return TimeBins(counts, lo_edges, hi_edges, exposure)
-    
 
     def filter_gti(self, gti):
         """Filter the event list using a Gti object.
@@ -265,7 +217,7 @@ class BaseEventList:
             (:class:`BaseEventList`)
         """
         for ev in eventlists:
-            if not isisntance(ev, cls):
+            if not isinstance(ev, cls):
                 raise TypeError(f'All objects must be instances of {cls.__name__}')
         
         # empty lists
@@ -365,7 +317,7 @@ class BaseEventList:
     @staticmethod
     def _assert_range(valrange):
         if valrange[0] > valrange[1]:
-            raise ValuError('Range must be in increasing order: (lo, hi)')
+            raise ValueError('Range must be in increasing order: (lo, hi)')
         return valrange
     
     def _compute_deadtime(self, mask, event_deadtime=0.0, overflow_deadtime=0.0):
@@ -396,7 +348,7 @@ class BaseEventList:
     def __len__(self):
         return self._events.size
 
-    def __repr__(self):
+    def __repr__(self):  # pragma: no cover
         return f'<{self.__class__.__name__}: {self.size} events; ' \
                f'time_range {self.time_range}>'
 
@@ -574,7 +526,7 @@ class ChannelEventList(BaseEventList):
         Returns:        
             (:class:`EnergyBins` or :class:`ChannelBins`)
         """
-        if self._ebounds is None:
+        if self._ebounds is not None:
             chan_list = np.arange(self._ebounds.num_intervals + 1)
         else:
             chan_list = np.arange(self.channel_range[1] + 2)
@@ -649,6 +601,7 @@ class ChannelEventList(BaseEventList):
         exposure = np.full(self.num_chans, self.get_exposure(**kwargs))
         counts = np.bincount(self.channels, 
                              minlength=self.num_chans)[:self.num_chans]
+        edges = np.arange(self.num_chans + 1)
                              
         # call the binning algorithm and get the new edges
         _, _, _, new_edges = method(counts, np.sqrt(counts), exposure, edges, *args)
@@ -775,7 +728,7 @@ class EnergyEventList(BaseEventList):
         emin, emax = self._parse_energy_edges(energy_edges)
         e_edges = np.append(emin, emax[-1])
         
-        mask = (self.ttimes >= tstart) & (self.times <= tstop)
+        mask = (self.times >= tstart) & (self.times <= tstop)
         bin_times = self.times[mask]
         kwargs['tstart'] = tstart
         kwargs['tstop'] = tstop
@@ -811,13 +764,29 @@ class EnergyEventList(BaseEventList):
         Returns:        
             (:class:`EnergyBins`)
         """
-        emin, emax = self._parse_energy_edges(energy_edges)
+        if time_ranges is not None:
+            if isinstance(time_ranges, TimeRange):
+                gti = Gti(time_ranges)
+            elif isinstance(time_ranges, Intervals):
+                gti = time_ranges
+            else:
+                try:
+                    iter(time_ranges[0])
+                    gti = Intervals.from_list(time_ranges)
+                except TypeError:
+                    gti = Intervals.from_list([time_ranges])
+            sliced = self.filter_gti(gti)
+        else:
+            sliced = self
+
+
+        emin, emax = sliced._parse_energy_edges(energy_edges)
         edges = np.append(emin, emax[-1])
-        counts = np.histogram(self.energies, bins=edges)[0]
-        exposure = self.get_exposure(time_ranges=time_ranges, **kwargs)
+        counts = np.histogram(sliced.energies, bins=edges)[0]
+        exposure = sliced.get_exposure(time_ranges=time_ranges, **kwargs)
         return EnergyBins(counts, emin, emax, exposure)
      
-    def energy_slice(self, emin=None, emax=None):
+    def energy_slice(self, emin=None, emax=None, **kwargs):
         """Perform a slice in energy of the event list and return a new event
         list.
         
@@ -828,7 +797,7 @@ class EnergyEventList(BaseEventList):
         Returns:        
             (:class:`EnergyEventList`)
         """
-        return self.slice_by_field('ENERGY', lo=emin, hi=emax, inclusive=True)
+        return self.slice_by_field('ENERGY', lo=emin, hi=emax, **kwargs)
     
     def sort_energy(self):
         """In-place sort by energy"""
@@ -837,8 +806,7 @@ class EnergyEventList(BaseEventList):
     @staticmethod
     def _parse_energy_edges(energy_edges):
         if isinstance(energy_edges, Ebounds):
-            return np.asarray(energy_edges.low_edges(), 
-                   np.asarray(energy_edges.hi_edges()))
+            return energy_edges.low_edges(), energy_edges.high_edges()
         
         edges = np.asarray(energy_edges, dtype=float)
         return edges[:-1], edges[1:]
@@ -999,7 +967,7 @@ class PixelEnergyEventList(PixelEventMixin, EnergyEventList):
         dety (np.array, optional): The corresponding array of detector Y coordinates
         events (np.ndarray, optional): A structured array of events
     """
-    _fields = (('TIME', float), ('ENERGY', int), ('DETX', int), ('DETY', int))
+    _fields = (('TIME', float), ('ENERGY', float), ('DETX', int), ('DETY', int))
            
     def __init__(self, times=None, energies=None, detx=None, dety=None, 
                  events=None, **kwargs):
@@ -1007,7 +975,7 @@ class PixelEnergyEventList(PixelEventMixin, EnergyEventList):
                          events=events, **kwargs)
 
 
-class SkyChannelEventList(PixelEventMixin, ChannelEventList):
+class SkyChannelEventList(SkyEventMixin, ChannelEventList):
     """Event list tracking time, energy channel, and sky coordinates (RA, Dec).
     
     Parameters:
@@ -1018,7 +986,7 @@ class SkyChannelEventList(PixelEventMixin, ChannelEventList):
         ebounds (:class:`Ebounds`, optional): The energy bounds mapped to channels
         events (np.ndarray, optional): A structured array of events
     """
-    _fields = (('TIME', float), ('PHA', int), ('RA', int), ('DEC', int))
+    _fields = (('TIME', float), ('PHA', int), ('RA', float), ('DEC', float))
 
     def __init__(self, times=None, channels=None, ra=None, dec=None, 
                  ebounds=None, events=None, **kwargs):
@@ -1026,7 +994,7 @@ class SkyChannelEventList(PixelEventMixin, ChannelEventList):
                          ebounds=ebounds, events=events, **kwargs)
 
 
-class SkyEnergyEventList(PixelEventMixin, ChannelEventList):
+class SkyEnergyEventList(SkyEventMixin, EnergyEventList):
     """Event list tracking time, energy channel, and sky coordinates (RA, Dec).
     
     Parameters:
@@ -1036,7 +1004,7 @@ class SkyEnergyEventList(PixelEventMixin, ChannelEventList):
         dec (np.array, optional): The corresponding array of Declinations
         events (np.ndarray, optional): A structured array of events
     """
-    _fields = (('TIME', float), ('ENERGY', int), ('RA', int), ('DEC', int))
+    _fields = (('TIME', float), ('ENERGY', float), ('RA', float), ('DEC', float))
 
     def __init__(self, times=None, energies=None, ra=None, dec=None, 
                  events=None, **kwargs):
