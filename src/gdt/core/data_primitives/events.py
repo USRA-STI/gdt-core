@@ -28,8 +28,9 @@
 #
 import copy
 import numpy as np
-from .bins import Bins, ChannelBins, EnergyBins, TimeBins, TimeChannelBins, \
-                  TimeEnergyBins
+from .axes import ChannelBinAxis, EnergyBinAxis, TimeBinAxis
+from .bins import BaseBins, Bins, ChannelBins, EnergyBins, TimeBins, \
+                  TimeChannelBins, TimeEnergyBins
 from .intervals import Ebounds, Intervals, Gti
 from .ranges import TimeRange
 
@@ -378,23 +379,52 @@ class ChannelEventList(BaseEventList):
         channels (np.array, optional): The corresponding array of energy channels
         ebounds (:class:`Ebounds`, optional): The energy bounds mapped to channels
         events (np.ndarray, optional): A structured array of events
+        channel_axis (:class:`ChannelBinAxis`, optional): The energy channel axis
+        energy_axis (:class:`EnergyBinAxis`, optional): The calibrated energy axis.
+                                                        This overrides ebounds.
     """
     _fields = (('TIME', float), ('PHA', int))
-    _meta_attrs = ('_ebounds', )
+    _meta_attrs = ('_channel_axis', '_energy_axis')
     
     def __init__(self, times=None, channels=None, ebounds=None, events=None, 
-                 **kwargs):
-        if ebounds is not None and not isinstance(ebounds, Ebounds):
-            raise TypeError('ebounds must be of type Ebounds')
-        self._ebounds = ebounds
-        
+                 channel_axis=None, energy_axis=None, **kwargs):
+
         super().__init__(times=times, PHA=channels, events=events, **kwargs)
+                
+        # set energy axis from Ebounds or EnergyBinAxis
+        if ebounds is not None and energy_axis is None:
+            if not isinstance(ebounds, Ebounds):
+                raise TypeError('ebounds must be of type Ebounds')
+            self._energy_axis = EnergyBinAxis(ebounds.low_edges(), 
+                                              ebounds.high_edges())
+        else:
+            self._energy_axis = energy_axis
+        
+        # set channel axis from ChannelBinAxis, EnergyBinAxis, or channel 
+        # number range
+        if channel_axis is not None:
+            if not isinstance(channel_axis, ChannelBinAxis):
+                raise TypeError('channel_axis must be a ChannelBinAxis')
+            self._channel_axis = channel_axis
+        elif self._energy_axis is not None:
+            chans = np.arange(len(self._energy_axis), dtype=int)
+            self._channel_axis = ChannelBinAxis(chans, chans)
+        elif self.size > 0:
+            chans = np.arange(int(self.channels.min()), 
+                              int(self.channels.max()) + 1, dtype=int)
+            self._channel_axis = ChannelBinAxis(chans, chans)
+        else:
+            self._channel_axis = ChannelBinAxis([], [])
+    
+    @property
+    def channel_axis(self):
+        """(:class:`ChannelBinAxis`): The channel axis"""
+        return self._channel_axis
     
     @property
     def channel_range(self):
         """(int, int): The range of the channels in the list"""
-        if self.size > 0:
-            return int(self.channels.min()), int(self.channels.max())
+        return self._channel_axis.range
 
     @property
     def channels(self):
@@ -406,45 +436,58 @@ class ChannelEventList(BaseEventList):
         """(:class:`Ebounds`): The energy bounds of the energy channels.
                                This property can be set.
         """
-        return self._ebounds
+        if self._energy_axis is not None:
+            return Ebounds.from_bounds(self._energy_axis.emin, 
+                                       self._energy_axis.emax)
+        return None
 
     @ebounds.setter
     def ebounds(self, val):
-        if val is not None and not isinstance(val, Ebounds):
-            raise TypeError('ebounds must be an Ebounds object')
-        self._ebounds = val
-
+        if val is not None:
+            if not isinstance(val, Ebounds):
+                raise TypeError('ebounds must be an Ebounds object')
+            if len(self._channel_axis) > 0 and len(val) != len(self._channel_axis):
+                raise ValueError('ebounds must match the number of channels in' \
+                                 ' channel axis')
+            self._energy_axis = EnergyBinAxis(val.low_edges(), val.high_edges())
+            if len(self._channel_axis) == 0:
+                chans = np.arange(len(val), dtype=int)
+                self._channel_axis = ChannelBinAxis(chans, chans)
+        else:
+            self._energy_axis = None
+        
     @property
     def emax(self):
         """(float): The maximum energy"""
-        if self._ebounds is not None:
-            return self._ebounds.range[1]
+        if self._energy_axis is not None:
+            return self.energy_range[1]
         return None
 
     @property
     def emin(self):
         """(float): The minimum energy"""
-        if self._ebounds is not None:
-            return self._ebounds.range[0]
+        if self._energy_axis is not None:
+            return self.energy_range[0]
         return None
+
+    @property
+    def energy_axis(self):
+        """(:class:`EnergyBinAxis`): The calibrated energy axis"""
+        return self._energy_axis
 
     @property
     def energy_range(self):
         """(float, float): The energy range of the channels"""
-        if self.size > 0 and self._ebounds is not None:
-            chan_min, chan_max = self.channel_range
-            return (self._ebounds[chan_min].emin, self._ebounds[chan_max].emax)
+        if self._energy_axis is not None:
+            return self._energy_axis.range
+        return None
 
     @property
     def num_chans(self):
         """(int): The number of energy channels. 
         Note that not all channels will necessarily have events, especially if a 
         slice is made over energy."""
-        if self._ebounds is not None:
-            return self._ebounds.num_intervals
-        
-        if self.size > 0:
-            return int(self.channels.max() - self.channels.min()) + 1
+        return len(self._channel_axis)
     
     def bin(self, method, *args, tstart=None, tstop=None, event_deadtime=0.0,
             overflow_deadtime=0.0, **kwargs):
@@ -488,27 +531,24 @@ class ChannelEventList(BaseEventList):
         kwargs['tstop'] = tstop
         
         time_edges = method(bin_times, *args, **kwargs)
-        if self._ebounds is not None:
-            chan_list = np.arange(self._ebounds.num_intervals + 1)
-        else:
-            chan_list = np.arange(self.channel_range[1] + 2)
+        chan_edges = np.append(self._channel_axis.lo_edges, 
+                               self._channel_axis.hi_edges[-1] + 1)
         
         counts = np.histogram2d(bin_times, self.channels[mask], 
-                                [time_edges, chan_list])[0]
-        lo_edges = time_edges[:-1]
-        hi_edges = time_edges[1:]
+                                [time_edges, chan_edges])[0]
+        
+        time_axis = TimeBinAxis(time_edges[:-1], time_edges[1:])
         overflow_counts = counts[:, -1]
         deadtime = (counts.sum(axis=1) * event_deadtime \
                     + overflow_counts * (overflow_deadtime - event_deadtime))
-        exposure = (hi_edges - lo_edges) - deadtime
+        exposure = time_axis.widths - deadtime
         
-        if self._ebounds is None:
-            return TimeChannelBins(counts, lo_edges, hi_edges, exposure, 
-                                   chan_list[:-1])
-        
-        return TimeEnergyBins(counts, lo_edges, hi_edges, exposure, 
-                              self._ebounds.low_edges(), 
-                              self._ebounds.high_edges())
+        if self._energy_axis is not None:
+            return TimeEnergyBins(counts, axes=(time_axis, self._energy_axis), 
+                                  exposure=exposure)
+
+        return TimeChannelBins(counts, axes=(time_axis, self._channel_axis), 
+                               exposure=exposure)
         
     def channel_slice(self, chanlo, chanhi):
         """Perform a slice in energy channels of the EventList and return a 
@@ -521,7 +561,8 @@ class ChannelEventList(BaseEventList):
         Returns:        
             (:class:`ChannelEventList`)
         """
-        return self.slice_by_field('PHA', lo=chanlo, hi=chanhi, inclusive=True)
+        axis_mask = self._channel_axis.slice_mask(chanlo, chanhi)
+        return self._slice_spectral_axes(axis_mask)
 
     def count_spectrum(self, time_ranges=None, **kwargs):
         """Extract a count spectrum from the ChannelEventList or for a segment 
@@ -542,11 +583,7 @@ class ChannelEventList(BaseEventList):
         Returns:        
             (:class:`EnergyBins` or :class:`ChannelBins`)
         """
-        if self._ebounds is not None:
-            chan_list = np.arange(self._ebounds.num_intervals + 1)
-        else:
-            chan_list = np.arange(self.channel_range[1] + 2)
-        
+        sliced = self
         if time_ranges is not None:
             if isinstance(time_ranges, TimeRange):
                 gti = Gti(time_ranges)
@@ -558,19 +595,18 @@ class ChannelEventList(BaseEventList):
                     gti = Intervals.from_list(time_ranges)
                 except TypeError:
                     gti = Intervals.from_list([time_ranges])
-            sliced = self.filter_gti(gti)
-            chans = sliced.channels
-        else:
-            chans = self.channels
-        
-        counts = np.histogram(chans, bins=chan_list)[0]
+            sliced = sliced.filter_gti(gti)
+
+        edges = np.append(self._channel_axis.lo_edges, 
+                          self._channel_axis.hi_edges[-1] + 1)
+        counts = np.histogram(sliced.channels, bins=edges)[0]
         exposure = self.get_exposure(time_ranges=time_ranges, **kwargs)
         
-        if self.ebounds is None:
-            return ChannelBins(counts, chan_list[:-1], chan_list[:-1], exposure)
-            
-        return EnergyBins(counts, self._ebounds.low_edges(),
-                          self._ebounds.high_edges(), exposure)
+        if self._energy_axis is not None:
+            return EnergyBins(counts, axes=(self._energy_axis,), 
+                              exposure=exposure)
+        
+        return ChannelBins(counts, axes=(self._channel_axis,), exposure=exposure)
 
     def energy_slice(self, emin, emax):
         """Perform a slice in energy of the EventList and return a new EventList.
@@ -584,18 +620,10 @@ class ChannelEventList(BaseEventList):
         Returns:        
             (:class:`ChannelEventList`)
         """
-        if self._ebounds is None:
-            raise AttributeError('Ebounds has not been set, therefore the \
-                                  the ChannelEventList cannot be sliced by energy')
-        emins = np.asarray(self._ebounds.low_edges())
-        emaxs = np.asarray(self._ebounds.high_edges())
-        mask = (emins < emax) & (emaxs > emin)
-        
-        chan_nums = np.flatnonzero(mask)
-        if chan_nums.size == 0:
-            return self._from_events(self._events[:0])
-        
-        return self.channel_slice(int(chan_nums[0]), int(chan_nums[-1]))
+        if self._energy_axis is None:
+            raise AttributeError('Energy calibration is not set')
+        axis_mask = self._energy_axis.slice_mask(emin, emax)
+        return self._slice_spectral_axes(axis_mask)
 
     def rebin_energy(self, method, *args, **kwargs):
         """Rebin the energy channels using the specified binning algorithm.  
@@ -612,35 +640,50 @@ class ChannelEventList(BaseEventList):
         Returns:
            (:class:`ChannelEventList`)
         """
+        if self.num_chans == 0 or self.size == 0:
+            return self._from_events(self._events.copy())
+        
+        chan_edges = np.append(self._channel_axis.lo_edges, 
+                               self._channel_axis.hi_edges[-1] + 1)
         # exposure and counts; not really used other than for some specific
         # binning algorithms
         exposure = np.full(self.num_chans, self.get_exposure(**kwargs))
-        counts = np.bincount(self.channels, 
-                             minlength=self.num_chans)[:self.num_chans]
-        edges = np.arange(self.num_chans + 1)
+        counts = np.histogram(self.channels, bins=chan_edges)[0]
                              
         # call the binning algorithm and get the new edges
-        _, _, _, new_edges = method(counts, np.sqrt(counts), exposure, edges, *args)
+        _, _, _, new_edges = method(counts, np.sqrt(counts), exposure, 
+                                    chan_edges, *args)
         new_edges = np.asarray(new_edges, dtype=int)
+        num_new_chans = new_edges.size - 1
+        
+        if num_new_chans == 0:
+            new_edges = np.concatenate([new_edges, new_edges])
+            num_new_chans = new_edges.size - 1
+        
+        bin_lo_chans = self._channel_axis.lo_edges[new_edges[:-1]]
+        bin_hi_chans = self._channel_axis.hi_edges[new_edges[1:] - 1]
         
         # keep only events falling within the rebinned edge bounds
-        valid = (self.channels >= new_edges[0]) & (self.channels < new_edges[-1])
+        valid = (self.channels >= chan_edges[0]) \
+                & (self.channels <= chan_edges[-1])
         filtered_events = self._events[valid].copy()
-        filtered_events['PHA'] = (np.searchsorted(new_edges, 
+        filtered_events['PHA'] = (np.searchsorted(bin_lo_chans, 
                                                   filtered_events['PHA'], 
                                                   side='right') - 1)
         
-        # rebin the ebounds
-        new_ebounds = []
-        if self._ebounds is not None:
-            eb_list = [(self._ebounds[int(new_edges[i])].emin, 
-                        self._ebounds[int(new_edges[i + 1]) - 1].emax) \
-                       for i in range(len(new_edges) - 1)
-            ]
-            new_ebounds = Ebounds.from_list(eb_list)
+        # construct new axes
+        new_chans = np.arange(num_new_chans, dtype=int)
+        new_channel_axis = ChannelBinAxis(new_chans, new_chans)
+        
+        new_energy_axis = None
+        if self._energy_axis is not None:
+            new_emin = self._energy_axis.lo_edges[new_edges[:-1]]
+            new_emax = self._energy_axis.hi_edges[new_edges[1:] - 1]
+            new_energy_axis = EnergyBinAxis(new_emin, new_emax)
         
         obj = self._from_events(filtered_events)
-        obj._ebounds = new_ebounds
+        obj._channel_axis = new_channel_axis
+        obj._energy_axis = new_energy_axis
         return obj
 
     def sort_channels(self):
@@ -651,13 +694,34 @@ class ChannelEventList(BaseEventList):
         deadtime = super()._compute_deadtime(mask, event_deadtime=event_deadtime,
                                              overflow_deadtime=overflow_deadtime)
         
-        if overflow_deadtime != event_deadtime and self.size > 0:
-            of_chan = (self._ebounds.num_intervals - 1 \
-                       if self._ebounds is not None else self.channel_range[1])
-            deadtime += int((self.channels[mask] == of_chan).sum()) * (
-                overflow_deadtime - event_deadtime
-            )
+        if overflow_deadtime != event_deadtime and self.size > 0 \
+           and self.num_chans > 0:
+            of_chan = self._channel_axis.hi_edges[-1]
+            deadtime += int((self.channels[mask] == of_chan).sum()) \
+                        * (overflow_deadtime - event_deadtime)
+            
         return deadtime
+
+    def _slice_spectral_axes(self, axis_mask):
+        new_chan_axis = self._channel_axis[axis_mask]
+        new_energy_axis = None
+        if self._energy_axis is not None:
+            new_energy_axis = self._energy_axis[axis_mask]
+        
+        if len(new_chan_axis) == 0:
+            obj = self._from_events(self._events[:0])
+            obj._channel_axis = new_chan_axis
+            obj._energy_axis = new_energy_axis
+            return obj
+        
+        lo_chan = new_chan_axis.lo_edges[0]
+        hi_chan = new_chan_axis.hi_edges[-1]
+        ev_mask = (self.channels >= lo_chan) & (self.channels <= hi_chan)
+        
+        obj = self._from_events(self._events[ev_mask])
+        obj._channel_axis = new_chan_axis
+        obj._energy_axis = new_energy_axis
+        return obj
 
     def __repr__(self):
         return f'<{self.__class__.__name__}: {self.size} events;\n' \
@@ -836,30 +900,61 @@ class EnergyEventList(BaseEventList):
 class PixelEventMixin:
     """Mixin to track pixel coordinates (DETX, DETY) in event lists"""
     
+    def __init__(self, *args, detx=None, dety=None, detx_axis=None, 
+                 dety_axis=None, **kwargs):        
+        super().__init__(*args, **kwargs)
+        
+        self._init_pixel_axes(detx_axis=detx_axis, dety_axis=dety_axis)
+        
+    
     @property
     def detx(self):
         """(np.array): Detector pixel X coordinates"""
         return self._events['DETX']
+ 
+    @property
+    def detx_axis(self):
+        """(:class:`ChannelBinAxis`): The pixel X axis"""
+        return self._detx_axis
     
     @property
     def dety(self):
         """(np.array): Detector pixel Y coordinates"""
         return self._events['DETY']
+
+    @property
+    def dety_axis(self):
+        """(:class:`ChannelBinAxis`): The pixel Y axis"""
+        return self._dety_axis
     
     @property
     def detx_range(self):
         """(int, int): Range of pixel X coordinates"""
-        if self.size > 0:
-            return int(self.detx.min()), int(self.detx.max())
-        return None
+        return self._detx_axis.range
 
     @property
     def dety_range(self):
         """(int, int): Range of pixel Y coordinates"""
-        if self.size > 0:
-            return int(self.dety.min()), int(self.dety.max())
-        return None
+        return self._dety_axis.range
     
+    def image(self, time_ranges=None):
+        """Bin events into a 2D (DETX, DETY) histogram.
+        
+        Args:
+            time_ranges (:class:`Gti`, optional): Time range(s) over which to 
+                                                  slice the events.
+        
+        Returns:
+            (:class:`BaseBins`)
+        """
+        ev = self.filter_gti(time_ranges) if time_ranges is not None else self
+        x_edges = np.append(self._detx_axis.lo_edges, 
+                            self._detx_axis.hi_edges[-1] + 1)
+        y_edges = np.append(self._dety_axis.lo_edges, 
+                            self._dety_axis.hi_edges[-1] + 1)
+        counts = np.histogram2d(ev.detx, ev.dety, bins=[x_edges, y_edges])[0]
+        return BaseBins(counts, axes=(self._detx_axis, self._dety_axis))
+        
     def integrate_pixels(self, detx_range=None, dety_range=None):
         """Integrates over pixel coordinates and returns a new event list.
         
@@ -892,13 +987,49 @@ class PixelEventMixin:
         Returns:
             (self)
         """
-        mask = np.ones(self.size, dtype=bool)
         if detx_range is not None:
-            mask &= (self.detx >= detx_range[0]) & (self.detx <= detx_range[1])
+           new_x_axis = self._detx_axis.slice(*detx_range)
+        else:
+            new_x_axis = self._detx_axis
+        
         if dety_range is not None:
-            mask &= (self.dety >= dety_range[0]) & (self.dety <= dety_range[1])
-        return self._from_events(self._events[mask])
+           new_y_axis = self._dety_axis.slice(*dety_range)
+        else:
+            new_y_axis = self._dety_axis
+        
+        mask = ((self.detx >= new_x_axis.lo_edges[0]) \
+                & (self.detx <= new_x_axis.hi_edges[-1]) \
+                & (self.dety >= new_y_axis.lo_edges[0]) \
+                & (self.dety <= new_y_axis.hi_edges[-1]))
+        
+        obj = self._from_events(self._events[mask])
+        obj._detx_axis = new_x_axis
+        obj._dety_axis = new_y_axis
+        return obj
 
+    def _init_pixel_axes(self, detx_axis=None, dety_axis=None):
+        if detx_axis is not None:
+            if not isinstance(detx_axis, ChannelBinAxis):
+                raise TypeError('detx_axis must be a ChannelBinAxis')
+            self._detx_axis = detx_axis
+        elif self.size > 0:
+            x = np.arange(int(self.detx.min()), int(self.detx.max()) + 1, 
+                          dtype=int)
+            self._detx_axis = ChannelBinAxis(x, x)
+        else:
+            self._detx_axis = ChannelBinAxis([], [])
+        
+        if dety_axis is not None:
+            if not isinstance(dety_axis, ChannelBinAxis):
+                raise TypeError('dety_axis must be a ChannelBinAxis')
+            self._dety_axis = dety_axis
+        elif self.size > 0:
+            y = np.arange(int(self.dety.min()), int(self.dety.max()) + 1, 
+                          dtype=int)
+            self._dety_axis = ChannelBinAxis(y, y)
+        else:
+            self._dety_axis = ChannelBinAxis([], [])
+        
 
 class SkyEventMixin:
     """Mixin to track sky coordinates in event lists"""
@@ -1009,6 +1140,7 @@ class PixelChannelEventList(PixelEventMixin, ChannelEventList):
     """
     _fields = (('TIME', float), ('PHA', int), ('DETX', int), ('DETY', int))
     _spectral_event_class = ChannelEventList
+    _meta_attrs = ('_channel_axis', '_energy_axis', '_detx_axis', '_dety_axis')
 
     def __init__(self, times=None, channels=None, detx=None, dety=None, 
                  ebounds=None, events=None, **kwargs):
@@ -1028,6 +1160,7 @@ class PixelEnergyEventList(PixelEventMixin, EnergyEventList):
     """
     _fields = (('TIME', float), ('ENERGY', float), ('DETX', int), ('DETY', int))
     _spectral_event_class = EnergyEventList
+    _meta_attrs = ('_detx_axis', '_dety_axis')
            
     def __init__(self, times=None, energies=None, detx=None, dety=None, 
                  events=None, **kwargs):
@@ -1048,6 +1181,7 @@ class SkyChannelEventList(SkyEventMixin, ChannelEventList):
     """
     _fields = (('TIME', float), ('PHA', int), ('RA', float), ('DEC', float))
     _spectral_event_class = ChannelEventList
+    _meta_attrs = ('_channel_axis', '_energy_axis')
 
     def __init__(self, times=None, channels=None, ra=None, dec=None, 
                  ebounds=None, events=None, **kwargs):

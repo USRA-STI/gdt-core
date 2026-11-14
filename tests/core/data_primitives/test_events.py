@@ -31,6 +31,7 @@ import numpy as np
 from gdt.core.binning.binned import combine_by_factor
 from gdt.core.binning.unbinned import bin_by_time
 
+from gdt.core.data_primitives.axes import ChannelBinAxis, EnergyBinAxis
 from gdt.core.data_primitives.bins import TimeChannelBins, TimeEnergyBins, \
                                           ChannelBins, EnergyBins
 from gdt.core.data_primitives.events import ChannelEventList, EnergyEventList, \
@@ -47,13 +48,28 @@ class TestChannelEventList(unittest.TestCase):
     
     def setUp(self):
         self.times = [0.706, 1.640, 3.185, 3.512, 5.540, 
-                 7.790, 9.602, 9.726, 10.45, 10.61]
+                      7.790, 9.602, 9.726, 10.45, 10.61]
         self.chans = [0, 3, 2, 3, 2, 2, 3, 2, 2, 2]
         ebounds = Ebounds.from_bounds([10.0, 20.0, 40.0, 80.0], 
                                       [20.0, 40.0, 80.0, 160.0])
         self.ev = ChannelEventList(times=self.times, channels=self.chans, 
                                    ebounds=ebounds)
     
+    def test_channel_axis(self):
+        assert isinstance(self.ev.channel_axis, ChannelBinAxis)
+        assert (self.ev.channel_axis.lo_edges == [0, 1, 2, 3]).all()
+        
+        # initialize with ChannelBinAxis
+        chan_axis = ChannelBinAxis([0, 1, 2, 3], [0, 1, 2, 3])
+        ev = ChannelEventList(times=self.times, channels=self.chans, 
+                              channel_axis=chan_axis)
+        assert (ev.channel_axis.lo_edges == [0, 1, 2, 3]).all()
+        
+        # invalid object for channel_axis
+        with self.assertRaises(TypeError):
+            ev = ChannelEventList(times=self.times, channels=self.chans, 
+                                  channel_axis=[0,1,2,3])
+         
     def test_channel_range(self):
         self.assertTupleEqual(self.ev.channel_range, (0, 3))
     
@@ -71,7 +87,25 @@ class TestChannelEventList(unittest.TestCase):
             ev.ebounds = [10.0, 20.0, 40.0, 80.0]
         
         ev.ebounds = self.ev.ebounds
-        assert ev.ebounds == self.ev.ebounds
+        for i, _ in enumerate(self.ev.ebounds):
+            assert ev.ebounds[i] == self.ev.ebounds[i]
+        
+        # ebounds doesn't match length channel_axis
+        with self.assertRaises(ValueError):
+            ebounds = Ebounds.from_bounds([20.0, 40.0, 80.0], [40.0, 80.0, 160.])
+            self.ev.ebounds = ebounds
+        
+        # set ebounds on zero-size channel axis
+        chan_axis = ChannelBinAxis([], [])
+        ev = ChannelEventList(channel_axis=chan_axis)
+        ev.ebounds = self.ev.ebounds
+        for i, _ in enumerate(self.ev.ebounds):
+            assert ev.ebounds[i] == self.ev.ebounds[i]
+                
+        # set ebounds to None
+        self.ev.ebounds = None
+        assert self.ev.ebounds is None
+        assert self.ev.energy_axis is None
         
     def test_emax(self):
         self.assertEqual(self.ev.emax, 160.0)
@@ -87,6 +121,10 @@ class TestChannelEventList(unittest.TestCase):
 
     def test_energy_range(self):
         self.assertTupleEqual(self.ev.energy_range, (10.0, 160.0))
+        
+        # remove ebounds, which sets energy axis to None
+        self.ev.ebounds = None
+        assert self.ev.energy_range is None
     
     def test_fields(self):
         assert self.ev.fields == ('TIME', 'PHA')
@@ -209,11 +247,11 @@ class TestChannelEventList(unittest.TestCase):
         ev2 = self.ev.channel_slice(2, 5)
         self.assertEqual(ev2.size, 9)        
         self.assertTupleEqual(ev2.channel_range, (2,3))        
-
+        
         # slice at beginning of range
         ev2 = self.ev.channel_slice(0, 1)
         self.assertEqual(ev2.size, 1)        
-        self.assertTupleEqual(ev2.channel_range, (0,0))        
+        self.assertTupleEqual(ev2.channel_range, (0,1))        
 
         # slice single channel
         ev2 = self.ev.channel_slice(2, 2)
@@ -223,7 +261,7 @@ class TestChannelEventList(unittest.TestCase):
         # slice outside range
         ev2 = self.ev.channel_slice(5, 10)
         self.assertEqual(ev2.size, 0)        
-        self.assertIsNone(ev2.channel_range)   
+        self.assertIsNone(ev2.channel_range) 
         
     def test_count_spectrum(self):
         # no deadtime
@@ -279,7 +317,7 @@ class TestChannelEventList(unittest.TestCase):
         # slice at beginning of range
         ev2 = self.ev.energy_slice(15.0, 25.0)
         self.assertEqual(ev2.size, 1)        
-        self.assertTupleEqual(ev2.channel_range, (0,0))        
+        self.assertTupleEqual(ev2.channel_range, (0,1))        
 
         # slice single channel
         ev2 = self.ev.energy_slice(50.0, 50.0)
@@ -400,7 +438,15 @@ class TestChannelEventList(unittest.TestCase):
         self.assertEqual(ev2.num_chans, 2)
         self.assertListEqual(ev2.channels.tolist(), 
                              [0, 1, 1, 1, 1, 1, 1, 1, 1, 1])
-    
+                             
+        # number of energy channels is zero
+        ev = ChannelEventList()
+        assert ev.rebin_energy(combine_by_factor, 2).size == 0
+        
+        ev2 = self.ev.rebin_energy(combine_by_factor, 5)
+        assert ev2.size == 10
+        assert ev2.num_chans == 1
+            
     def test_sort(self):
         self.ev.sort_channels()
         self.assertListEqual(self.ev.channels.tolist(), 
@@ -494,7 +540,7 @@ class TestChannelEventList(unittest.TestCase):
     
     def test__repr__(self):
         r = '<ChannelEventList: 10 events;\n time range (0.706, 10.61);\n ' \
-            'channel range (0, 3)>'
+            'channel range (np.int64(0), np.int64(3))>'
         assert repr(self.ev) == r
 
 
@@ -689,8 +735,14 @@ class TestPixelChannelEventList(unittest.TestCase):
     def test_detx(self):
         assert (self.ev.detx == self.det_x).all()
 
+    def test_detx_axis(self):
+        assert isinstance(self.ev.detx_axis, ChannelBinAxis)
+
     def test_dety(self):
         assert (self.ev.dety == self.det_y).all()
+
+    def test_dety_axis(self):
+        assert isinstance(self.ev.dety_axis, ChannelBinAxis)
     
     def test_detx_range(self):
         assert self.ev.detx_range == (1, 9)
@@ -701,6 +753,27 @@ class TestPixelChannelEventList(unittest.TestCase):
         assert self.ev.dety_range == (0, 8)
         # zero-size
         assert PixelChannelEventList().dety_range is None
+
+    def test_image(self):
+        img = self.ev.image()
+        assert img.range == ((1, 9), (0, 8))
+        assert img.size == (9, 9)
+        counts = [[0, 0, 1, 0, 0, 0, 0, 0, 0],
+                  [1, 0, 0, 0, 0, 0, 0, 0, 0],
+                  [0, 0, 0, 0, 0, 0, 0, 0, 0],
+                  [0, 0, 0, 0, 0, 0, 1, 0, 0],
+                  [0, 0, 0, 0, 1, 1, 0, 0, 0],
+                  [0, 0, 0, 0, 0, 1, 0, 0, 0],
+                  [0, 0, 0, 1, 0, 0, 0, 0, 1],
+                  [0, 0, 0, 0, 0, 0, 0, 0, 0],
+                  [0, 1, 0, 1, 0, 0, 0, 0, 0]]
+        assert (img.counts == counts).all()
+        
+        gti = Gti.from_bounds([2.0], [5.0])
+        img = self.ev.image(time_ranges=gti)
+        assert img.range == ((1, 9), (0, 8))
+        assert img.size == (9, 9)
+        assert img.counts.sum() == 2
     
     def test_integrate_pixels(self):
         ev2 = self.ev.integrate_pixels(detx_range=(0, 4), dety_range=(0,4))
@@ -714,7 +787,38 @@ class TestPixelChannelEventList(unittest.TestCase):
         assert ev2.size == 2
         assert (ev2.times == [3.185, 3.512]).all()
         assert (ev2.channels == [2, 3]).all()
+        
+        ev2 = self.ev.pixel_slice(detx_range=(0, 4))
+        assert ev2.size == 3
+        assert (ev2.times == [1.640, 3.185, 3.512]).all()
+        assert (ev2.channels == [3, 2, 3]).all()
 
+        ev2 = self.ev.pixel_slice(dety_range=(0, 4))
+        assert ev2.size == 6
+        assert (ev2.times == [0.706, 3.185, 3.512, 7.790, 9.726, 10.61]).all()
+        assert (ev2.channels == [0, 2, 3, 2, 2, 2]).all()
+        
+    def test_init_errors(self):
+        
+        ev = PixelChannelEventList(times=self.times, channels=self.chans,
+                                   detx=self.det_x, dety=self.det_y,
+                                   detx_axis=self.ev.detx_axis)
+        assert ev.detx_axis == self.ev.detx_axis
+                                   
+        with self.assertRaises(TypeError):
+            PixelChannelEventList(times=self.times, channels=self.chans,
+                                  detx=self.det_x, dety=self.det_y, 
+                                  detx_axis=(1, 9))
+
+        ev = PixelChannelEventList(times=self.times, channels=self.chans,
+                                   detx=self.det_x, dety=self.det_y,
+                                   dety_axis=self.ev.dety_axis)
+        assert ev.dety_axis == self.ev.dety_axis
+
+        with self.assertRaises(TypeError):
+            PixelChannelEventList(times=self.times, channels=self.chans,
+                                  detx=self.det_x, dety=self.det_y, 
+                                  dety_axis=(0, 8))
 
 class TestPixelEnergyEventList(unittest.TestCase):
     
