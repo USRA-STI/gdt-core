@@ -169,14 +169,13 @@ class BaseEventList:
             (float)
         """
         # empty event list
-        if self.size == 0:
+        if self.size == 0 and time_ranges is None:
             return 0.0
         
-        # use full range
         if time_ranges is None:
             time_ranges = [self.time_range]
         elif isinstance(time_ranges, TimeRange):
-            time_ranges = [list(time_ranges.as_tuple())]
+            time_ranges = [time_ranges.as_tuple()]
         elif isinstance(time_ranges, Intervals):
             time_ranges = time_ranges.as_list()
         else:
@@ -188,11 +187,14 @@ class BaseEventList:
         exposure = 0.0
         for trange in time_ranges:
             tstart, tstop = self._assert_range(trange)
-            mask = (self.times >= tstart) & (self.times <= tstop)
-            deadtime = self._compute_deadtime(mask,
-                                              event_deadtime=event_deadtime,
-                                              overflow_deadtime=overflow_deadtime
-            )
+            if self.size > 0 and (event_deadtime != 0.0 or overflow_deadtime != 0.0):
+                mask = (self.times >= tstart) & (self.times <= tstop)
+                deadtime = self._compute_deadtime(mask,
+                                                  event_deadtime=event_deadtime,
+                                             overflow_deadtime=overflow_deadtime
+                )
+            else:
+                deadtime = 0.0
             exposure += (tstop - tstart) - deadtime
         
         return exposure
@@ -277,11 +279,15 @@ class BaseEventList:
             (:class:`BaseEventList`)
         """
         col = self._events[field]
-        mask = np.ones(self.size, dtype=bool)
-        if lo is not None:
-            mask &= (col >= lo) if inclusive else (col > lo)
-        if hi is not None:
-            mask &= (col <= hi) if inclusive else (col < hi)
+        if lo is not None and hi is not None:
+            mask = ((col >= lo) & (col <= hi)) if inclusive \
+                   else ((col > lo) & (col < hi))     
+        elif lo is not None:
+            mask = (col >= lo) if inclusive else (col > lo)
+        elif hi is not None:
+            mask = (col <= hi) if inclusive else (col < hi)
+        else:
+            return self._from_events(self._events.copy())
         
         return self._from_events(self._events[mask])
 
@@ -326,11 +332,16 @@ class BaseEventList:
         """
         return int(mask.sum()) * event_deadtime
     
-    def _from_events(self, events_arr):
+    def _from_events(self, events_arr, **meta_overrides):
         """Construct a new instance while preserving metadata attributes"""
-        obj = type(self)(events=events_arr)
+        cls = type(self)
+        obj = cls.__new__(cls)
+        obj._events = np.asarray(events_arr)
         for attr in self._meta_attrs:
-            setattr(obj, attr, copy.deepcopy(getattr(self, attr, None)))
+            if attr in meta_overrides:
+                setattr(obj, attr, meta_overrides[attr])
+            else:
+                setattr(obj, attr, getattr(self, attr, None))
         return obj
 
     def _reproject_to_class(self, target_cls, events_slice=None):
@@ -342,10 +353,11 @@ class BaseEventList:
         for name, _ in target_cls._fields:
             new_events[name] = source[name]
         
-        obj = target_cls(events=new_events)
+        obj = target_cls.__new__(target_cls)
+        obj._events = new_events
         for attr in target_cls._meta_attrs:
             if hasattr(self, attr):
-                setattr(obj, attr, copy.deepcopy(getattr(self, attr, None)))
+                setattr(obj, attr, getattr(self, attr, None))
         
         return obj
     
@@ -654,14 +666,14 @@ class ChannelEventList(BaseEventList):
         _, _, _, new_edges = method(counts, np.sqrt(counts), exposure, 
                                     chan_edges, *args)
         new_edges = np.asarray(new_edges, dtype=int)
-        num_new_chans = new_edges.size - 1
+        if new_edges.size == 1:
+            new_edges = np.array([chan_edges[0], chan_edges[-1]], dtype=int)
         
-        if num_new_chans == 0:
-            new_edges = np.concatenate([new_edges, new_edges])
-            num_new_chans = new_edges.size - 1
-        
-        bin_lo_chans = self._channel_axis.lo_edges[new_edges[:-1]]
-        bin_hi_chans = self._channel_axis.hi_edges[new_edges[1:] - 1]
+        edge_idx = np.searchsorted(chan_edges, new_edges)
+        num_new_chans = edge_idx.size - 1
+                
+        bin_lo_chans = self._channel_axis.lo_edges[edge_idx[:-1]]
+        bin_hi_chans = self._channel_axis.hi_edges[edge_idx[1:] - 1]
         
         # keep only events falling within the rebinned edge bounds
         valid = (self.channels >= chan_edges[0]) \
@@ -677,14 +689,13 @@ class ChannelEventList(BaseEventList):
         
         new_energy_axis = None
         if self._energy_axis is not None:
-            new_emin = self._energy_axis.lo_edges[new_edges[:-1]]
-            new_emax = self._energy_axis.hi_edges[new_edges[1:] - 1]
+            new_emin = self._energy_axis.lo_edges[edge_idx[:-1]]
+            new_emax = self._energy_axis.hi_edges[edge_idx[1:] - 1]
             new_energy_axis = EnergyBinAxis(new_emin, new_emax)
         
-        obj = self._from_events(filtered_events)
-        obj._channel_axis = new_channel_axis
-        obj._energy_axis = new_energy_axis
-        return obj
+        return self._from_events(filtered_events, 
+                                 _channel_axis = new_channel_axis,
+                                 _energy_axis = new_energy_axis)
 
     def sort_channels(self):
         """In-place sort by channel number."""
@@ -709,28 +720,26 @@ class ChannelEventList(BaseEventList):
             new_energy_axis = self._energy_axis[axis_mask]
         
         if len(new_chan_axis) == 0:
-            obj = self._from_events(self._events[:0])
-            obj._channel_axis = new_chan_axis
-            obj._energy_axis = new_energy_axis
-            return obj
+            return self._from_events(self._events[:0],
+                                     _channel_axis = new_chan_axis,
+                                     _energy_axis = new_energy_axis)
         
         lo_chan = new_chan_axis.lo_edges[0]
         hi_chan = new_chan_axis.hi_edges[-1]
         ev_mask = (self.channels >= lo_chan) & (self.channels <= hi_chan)
         
-        obj = self._from_events(self._events[ev_mask])
-        obj._channel_axis = new_chan_axis
-        obj._energy_axis = new_energy_axis
-        return obj
+        return self._from_events(self._events[ev_mask],
+                                 _channel_axis = new_chan_axis,
+                                 _energy_axis = new_energy_axis)
 
     def __repr__(self):
         return f'<{self.__class__.__name__}: {self.size} events;\n' \
                f' time range {self.time_range};\n' \
                f' channel range {self.channel_range}>'  
 
-
 # alias for backwards compatibility
 EventList = ChannelEventList
+
 
 class EnergyEventList(BaseEventList):
     """Event list containing event times and continuous event energies.
@@ -906,7 +915,6 @@ class PixelEventMixin:
         
         self._init_pixel_axes(detx_axis=detx_axis, dety_axis=dety_axis)
         
-    
     @property
     def detx(self):
         """(np.array): Detector pixel X coordinates"""
@@ -997,15 +1005,19 @@ class PixelEventMixin:
         else:
             new_y_axis = self._dety_axis
         
+        if len(new_x_axis) == 0 or len(new_y_axis) == 0:
+            return self._from_events(self._events[:0],
+                                     _detx_axis=new_x_axis,
+                                     _dety_axis=new_y_axis)
+        
         mask = ((self.detx >= new_x_axis.lo_edges[0]) \
                 & (self.detx <= new_x_axis.hi_edges[-1]) \
                 & (self.dety >= new_y_axis.lo_edges[0]) \
                 & (self.dety <= new_y_axis.hi_edges[-1]))
         
-        obj = self._from_events(self._events[mask])
-        obj._detx_axis = new_x_axis
-        obj._dety_axis = new_y_axis
-        return obj
+        return self._from_events(self._events[mask],
+                                 _detx_axis=new_x_axis,
+                                 _dety_axis=new_y_axis)
 
     def _init_pixel_axes(self, detx_axis=None, dety_axis=None):
         if detx_axis is not None:
@@ -1069,17 +1081,25 @@ class SkyEventMixin:
         Returns:
             (self)
         """
+        if self.size == 0:
+            return self._from_events(self._events[:0])
+        
+        dec_mask = np.abs(self.dec - dec_center) <= radius
+        idx = np.flatnonzero(dec_mask)
+        if idx.size == 0:
+            return self._from_events(self._events[:0])
+        
         ra1, dec1 = np.deg2rad((ra_center, dec_center))
-        ra2 = np.deg2rad(self.ra)
-        dec2 = np.deg2rad(self.dec)
+        ra2 = np.deg2rad(self.ra[idx])
+        dec2 = np.deg2rad(self.dec[idx])
         
         d_ra = ra2 - ra1
         d_dec = dec2 - dec1
         a = np.sin(d_dec * 0.5)**2 + np.cos(dec1) * np.cos(dec2) \
             * np.sin(d_ra * 0.5)**2
-        sep_deg = np.rad2deg(2.0 * np.arcsin(np.minimum(1.0, np.sqrt(a))))
+        a_max = np.sin(np.deg2rad(radius) * 0.5)**2
         
-        return self._from_events(self._events[sep_deg <= radius])
+        return self._from_events(self._events[idx[a <= a_max]])
         
     def integrate_sky(self, ra_range=None, dec_range=None, ra_center=None, 
                       dec_center=None, radius=None):
@@ -1099,6 +1119,7 @@ class SkyEventMixin:
         Returns:
             (self)
         """
+        sliced = self
         if ra_range is not None or dec_range is not None:
             sliced = self.sky_slice(ra_range=ra_range, dec_range=dec_range)
         if all(x is not None for x in (ra_center, dec_center, radius)):

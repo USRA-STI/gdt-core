@@ -38,8 +38,7 @@ from gdt.core.data_primitives.events import ChannelEventList, EnergyEventList, \
                                             EventList, PixelChannelEventList, \
                                             PixelEnergyEventList, \
                                             SkyChannelEventList, \
-                                            SkyEnergyEventList
-                                            
+                                            SkyEnergyEventList                                    
 from gdt.core.data_primitives.intervals import Ebounds, Gti
 from gdt.core.data_primitives.ranges import TimeRange
 
@@ -446,7 +445,7 @@ class TestChannelEventList(unittest.TestCase):
         ev2 = self.ev.rebin_energy(combine_by_factor, 5)
         assert ev2.size == 10
         assert ev2.num_chans == 1
-            
+        
     def test_sort(self):
         self.ev.sort_channels()
         self.assertListEqual(self.ev.channels.tolist(), 
@@ -489,7 +488,22 @@ class TestChannelEventList(unittest.TestCase):
         # slice outside range
         ev2 = self.ev.time_slice(15., 20.)
         self.assertEqual(ev2.size, 0)        
-        self.assertIsNone(ev2.time_range)       
+        self.assertIsNone(ev2.time_range)     
+        
+        # only specify tstart
+        ev2 = self.ev.time_slice(tstart=9.0)
+        assert ev2.size == 4
+        assert ev2.time_range == (9.602, 10.61)  
+
+        # only specify tstop
+        ev2 = self.ev.time_slice(tstop=4.0)
+        assert ev2.size == 4
+        assert ev2.time_range == (0.706, 3.512)  
+        
+        # specify neither tstart nor tstop
+        ev2 = self.ev.time_slice()
+        assert ev2.size == 10
+        assert ev2.time_range == (0.706, 10.61)
     
     def test_init_errors(self):
         with self.assertRaises(ValueError):
@@ -797,7 +811,10 @@ class TestPixelChannelEventList(unittest.TestCase):
         assert ev2.size == 6
         assert (ev2.times == [0.706, 3.185, 3.512, 7.790, 9.726, 10.61]).all()
         assert (ev2.channels == [0, 2, 3, 2, 2, 2]).all()
-        
+    
+        ev2 = self.ev.pixel_slice(detx_range=(20, 30))
+        assert ev2.size == 0
+    
     def test_init_errors(self):
         
         ev = PixelChannelEventList(times=self.times, channels=self.chans,
@@ -819,6 +836,7 @@ class TestPixelChannelEventList(unittest.TestCase):
             PixelChannelEventList(times=self.times, channels=self.chans,
                                   detx=self.det_x, dety=self.det_y, 
                                   dety_axis=(0, 8))
+
 
 class TestPixelEnergyEventList(unittest.TestCase):
     
@@ -861,6 +879,9 @@ class TestPixelEnergyEventList(unittest.TestCase):
         assert ev2.size == 2
         assert (ev2.times == [3.185, 3.512]).all()
         assert (ev2.energies == [667.441, 636.760]).all()
+
+        ev2 = self.ev.pixel_slice(detx_range=(20, 30))
+        assert ev2.size == 0
 
 
 class TestSkyChannelEventList(unittest.TestCase):
@@ -921,6 +942,15 @@ class TestSkyChannelEventList(unittest.TestCase):
         assert ev2.ra[0] == 34.74
         assert ev2.dec[0] == 0.42
         
+        # empty
+        ev = SkyChannelEventList()
+        ev2 = ev.cone_slice(35.0, 0.0, 1.0)
+        assert ev2.size == 0
+        
+        # slice is far away from all events in event list
+        ev2 = self.ev.cone_slice(0.0, -50.0, 5.0)
+        assert ev2.size == 0
+        
 
 class TestSkyEnergyEventList(unittest.TestCase):
     
@@ -978,3 +1008,12 @@ class TestSkyEnergyEventList(unittest.TestCase):
         assert ev2.energies[0] == 667.441
         assert ev2.ra[0] == 34.74
         assert ev2.dec[0] == 0.42
+
+        # empty
+        ev = SkyEnergyEventList()
+        ev2 = ev.cone_slice(35.0, 0.0, 1.0)
+        assert ev2.size == 0
+
+        # slice is far away from all events in event list
+        ev2 = self.ev.cone_slice(0.0, -50.0, 5.0)
+        assert ev2.size == 0
