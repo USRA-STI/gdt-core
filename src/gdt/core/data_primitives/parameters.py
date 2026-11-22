@@ -190,13 +190,9 @@ class Parameter():
         if self.is_symmetric:
             return rng.normal(self._value, self._uncert[0], size=size)
         
-        u_lo, u_hi = self._uncert
-        total_u = u_lo + u_hi
-        if total_u == 0.0:
-            return np.full(size, self._value) if size is not None else self._value
-        
         # split-normal sampling proportional to widths
-        prob_low = u_lo / total_u
+        u_lo, u_hi = self._uncert        
+        prob_low = u_lo / (u_lo + u_hi)
         u_draw = rng.random(size=size)
         z = np.abs(rng.standard_normal(size=size))
         samples = np.where(u_draw < prob_low, self._value - z * u_lo, 
@@ -252,7 +248,7 @@ class Parameter():
                     (self._uncert[0] == 0.0 or self._uncert[0] > 0.005) and \
                     (self._uncert[1] == 0.0 or self._uncert[1] > 0.005)
         
-        if used_fixed:
+        if use_fixed:
             val_str = f'{self._value:.2f}'
             unc_str = (f'{self._uncert[0]:.2f}', f'{self._uncert[1]:.2f}')
         else:
@@ -273,10 +269,10 @@ class Parameter():
             shift = float(other)
             return Parameter(self._value + shift, self._uncert, name=self._name,
                              units=self._units, fixed=self._fixed,
-                             support=self._support.translate(shift))
+                             support=self._support)
     
     def __eq__(self, other):
-        if not isinstance(other, Parametr):
+        if not isinstance(other, Parameter):
             return False
         return (self._value == other._value and 
                 self._uncert == other._uncert and
@@ -294,7 +290,7 @@ class Parameter():
             val = self._value * other._value
             rel_lo = math.hypot(*[self.relative_uncertainty[0], 
                                  other.relative_uncertainty[0]])
-            rel_hi = math.hpot(*[self.relative_uncertainty[1], 
+            rel_hi = math.hypot(*[self.relative_uncertainty[1], 
                                  other.relative_uncertainty[1]])
             return Parameter(val, (abs(val) * rel_lo, abs(val) * rel_hi))
         
@@ -309,8 +305,6 @@ class Parameter():
             return Parameter(self._value * scale, uncert, name=self._name, 
                              units=self._units, fixed=self._fixed)
         
-        return NotImplemented
-    
     def __neg__(self):
         return Parameter(-self._value, (self._uncert[1], self._uncert[0]), 
                          name=self._name, units=self._units, 
@@ -326,7 +320,6 @@ class Parameter():
     def __rsub__(self, other):
         if isinstance(other, Real) and not isinstance(other, bool):
             return (-self).__add__(float(other))
-        return NotImplemented
     
     def __str__(self):
         val_str, unc_str = self._str_format()
@@ -335,10 +328,10 @@ class Parameter():
         else:
             err = f'+{unc_str[1]}/-{unc_str[0]}'
         pre = f'{self._name}: ' if self._name else ''
-        post = f'{self._units}: ' if self._units else ''
+        post = f' {self._units}' if self._units else ''
         return f'{pre}{val_str} {err}{post}'
 
-    def __sub__(self):
+    def __sub__(self, other):
         if isinstance(other, Parameter):
             uncert = (
                 math.hypot(self._uncert[0], other._uncert[1]),
@@ -350,16 +343,14 @@ class Parameter():
         if isinstance(other, Real) and not isinstance(other, bool):
             return self.__add__(-float(other))
     
-        return NotImplemented
-
-    def __truediv__(self):
+    def __truediv__(self, other):
         if isinstance(other, Parameter):
             if other._value == 0.0:
                 raise ZeroDivisionError('Cannot divide Parameter by zero')
             val = self._value / other._value
             rel_lo = math.hypot(self.relative_uncertainty[0], 
                                 other.relative_uncertainty[1])
-            rel_hi = math.hpot(self.relative_uncertainty[1], 
+            rel_hi = math.hypot(self.relative_uncertainty[1], 
                                other.relative_uncertainty[0])
             return Parameter(val, (abs(val) * rel_lo, abs(val) * rel_hi))
         
@@ -368,8 +359,6 @@ class Parameter():
             if denom == 0.0:
                 raise ZeroDivisionError('Cannot divide Parameter by zero')
             return self.__mul__(1.0 / denom)
-        
-        return NotImplemented
-    
+            
     def __repr__(self):
         return '<{0}: {1}>'.format(self.__class__.__name__, self.name)
