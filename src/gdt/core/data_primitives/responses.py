@@ -29,7 +29,8 @@
 import numpy as np
 from scipy.interpolate import interp1d
 from scipy.integrate import trapezoid
-from .bins import Bins
+from .axes import EnergyBinAxis
+from .bins import Bins, EnergyBins
 from .intervals import Ebounds
 
 
@@ -125,7 +126,7 @@ class ResponseMatrix():
     @property
     def channel_widths(self):
         """(np.array): The energy channel widths"""
-        self._axes[1].widths
+        return self._axes[1].widths
 
     @property
     def ebounds(self):
@@ -194,7 +195,7 @@ class ResponseMatrix():
         Returns:
             (:class:`Bins`)
         """
-        return Bins(self._matrix.sum(axis=0), axes=(self._channel_axis,))
+        return Bins(self._matrix.sum(axis=0), axes=(self.channel_axis,))
 
     @classmethod
     def combine(cls, drm_list, weights=None, atol=1e-8):
@@ -225,7 +226,7 @@ class ResponseMatrix():
         if weights is None:
             combined_matrix = np.add.reduce([d._matrix for d in drm_list])
         else:
-            w = np.asarrray(weights, dtype=float)
+            w = np.asarray(weights, dtype=float)
             if w.size != len(drm_list):
                 raise ValueError('weights must have the same length as drm_list')
             combined_matrix = np.add.reduce([d._matrix * weight \
@@ -301,10 +302,10 @@ class ResponseMatrix():
         
         if channel_mask is not None:
             rates = photon_flux @ self._matrix[:, channel_mask]
-            chan_axis = self._channel_axis[channel_mask]
+            chan_axis = self.channel_axis[channel_mask]
         else:
             rates = photon_flux @ self._matrix
-            chan_axis = self._channel_axis
+            chan_axis = self.channel_axis
         
         if exposure is not None:
             return EnergyBins.from_rates(rates, np.zeros_like(rates), 
@@ -319,7 +320,7 @@ class ResponseMatrix():
         Returns:        
             (:class:`Bins`)
         """
-        return Bins(self._matrix.sum(axis=1), axes=(self._photon_axis,))
+        return Bins(self._matrix.sum(axis=1), axes=(self.photon_axis,))
 
     def rebin(self, factor=None, edge_indices=None):
         """Rebins the channel energy axis of a DRM and returns a new response
@@ -361,9 +362,9 @@ class ResponseMatrix():
         
         else:
             try:
-                edge_indices = np.asarray(edge_indices)
+                edge_indices = np.asarray(edge_indices, dtype=int)
             except (ValueError, TypeError):
-                raise TypeError('new_edges must be a list, tuple, or array')
+                raise TypeError('edge_indices must be a list, tuple, or array')
             edge_indices = np.unique(edge_indices.astype(int))
             if (edge_indices[0] < 0) or (edge_indices[-1] > self.num_chans):
                 raise ValueError(f'edge_indices outside valid range of ' \
@@ -377,7 +378,7 @@ class ResponseMatrix():
                                          edge_indices[:-1], axis=1)
 
         new_chan_axis = EnergyBinAxis(chanlo, chanhi)
-        return type(self)(new_matrix, axes=(self._photon_axis, new_chan_axis))
+        return type(self)(new_matrix, axes=(self.photon_axis, new_chan_axis))
 
     def resample(self, num_photon_bins=None, photon_bin_edges=None,
                  num_interp_points=20, interp_kind='linear'):
@@ -421,7 +422,7 @@ class ResponseMatrix():
                 assert num_photon_bins > 0
             except (ValueError, TypeError, AssertionError):
                 raise TypeError('num_photon_bins must be a positive integer')
-            photon_bin_edges = np.geomspace(self._emin[0], self._emax[-1],
+            photon_bin_edges = np.geomspace(self.emin[0], self.emax[-1],
                                             num_photon_bins+1)
 
         else:
@@ -465,7 +466,7 @@ class ResponseMatrix():
         # create response object
         new_photon_axis = EnergyBinAxis(photon_bin_edges[:-1], 
                                         photon_bin_edges[1:])
-        return type(self)(drm, axes=(new_photon_axis, self._channel_axis))
+        return type(self)(drm, axes=(new_photon_axis, self.channel_axis))
     
     def slice_channels(self, chanlo, chanhi):
         """Slice the response alone the recorded channel energy axis.
@@ -480,7 +481,7 @@ class ResponseMatrix():
         mask = self._axes[1].slice_mask(chanlo, chanhi)
         return self[:, mask]
 
-    def slice_photons(self, emin, emax):
+    def slice_photon_bins(self, emin, emax):
         """Slice the response along the incident photon energy axis.
         
         Args:
@@ -494,7 +495,7 @@ class ResponseMatrix():
         return self[mask, :]
     
     def __add__(self, other):
-        return self.combin([self, other])
+        return self.combine([self, other])
     
     def __getitem__(self, s):
         """Slice along one or both axes"""
@@ -505,14 +506,14 @@ class ResponseMatrix():
         p_slice, c_slice = s[0], s[1]
         
         if isinstance(p_slice, slice) and p_slice == slice(None):
-            new_photon_axis = self._photon_axis
+            new_photon_axis = self.photon_axis
         else:
-            new_photon_axis = self._photon_axis[p_slice]
+            new_photon_axis = self.photon_axis[p_slice]
 
         if isinstance(c_slice, slice) and c_slice == slice(None):
-            new_chan_axis = self._channel_axis
+            new_chan_axis = self.channel_axis
         else:
-            new_chan_axis = self._channel_axis[c_slice]
+            new_chan_axis = self.channel_axis[c_slice]
         
         return type(self)(sliced_matrix, axes=(new_photon_axis, new_chan_axis))
 
@@ -526,5 +527,5 @@ class ResponseMatrix():
         return self.__mul__(scalar)
     
     def __repr__(self):
-        return f'{self.__class__.__name__}: {self.num_ebins} energy bins; ' \
+        return f'<{self.__class__.__name__}: {self.num_ebins} energy bins; ' \
                f'{self.num_chans} channels>'
