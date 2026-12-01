@@ -164,7 +164,7 @@ class Pha(FitsFileContextManager):
     @property
     def exposure(self):
         """(float): The exposure of the PHA data"""
-        return self._data.exposure[0]
+        return self._data.exposure
 
     @property
     def gti(self):
@@ -211,7 +211,7 @@ class Pha(FitsFileContextManager):
             (:class:`Pha`)
         """
         emin, emax = self._assert_range(energy_range)
-        data = self.data.rebin(method, *args, emin=emin, emax=emax)
+        data = self.data.rebin(method, *args, start=emin, stop=emax)
         headers = self._build_headers(self.trigtime, *self.time_range, 
                                       data.size)
         
@@ -289,7 +289,7 @@ class Pha(FitsFileContextManager):
             if not isinstance(gti, Gti):
                 raise TypeError('gti must be of type Gti')
         else:
-            gti = Gti.from_list([(0.0, data.exposure[0])])
+            gti = Gti.from_list([(0.0, data.exposure)])
         obj._gti = gti
 
         # update times to be relative to ...if trigtime is set
@@ -311,8 +311,12 @@ class Pha(FitsFileContextManager):
             obj._headers['EBOUNDS']['DETCHANS'] = data.size  
             obj._headers['SPECTRUM']['DETCHANS'] = data.size
         obj._headers['PRIMARY']['TRIGTIME'] = trigger_time
-        obj._headers['SPECTRUM']['EXPOSURE'] = obj._data.exposure[0]
-
+        try:
+            obj._headers['SPECTRUM']['EXPOSURE'] = obj._data.exposure
+        except TypeError:
+            obj._headers['SPECTRUM']['EXPOSURE'] = obj._data.exposure[0]
+            
+        
         if obj._headers != None:
             for key in obj._headers['SPECTRUM'].keys():
                 if obj._headers['SPECTRUM'][key] =='':
