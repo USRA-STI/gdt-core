@@ -291,8 +291,8 @@ class Phaii(FitsFileContextManager):
         
         if isinstance(self.data, TimeEnergyBins):
             if channel_range is not None:
-                energy_range = (self._data.emin[channel_range[0]],
-                                self._data.emax[channel_range[1]])
+                energy_range = (self._data.energy_centroids[channel_range[0]],
+                                self._data.energy_centroids[channel_range[1]])
             if energy_range is not None:
                 emin, emax = self._assert_range(energy_range)
             else:
