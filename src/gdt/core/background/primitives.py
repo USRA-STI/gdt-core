@@ -74,14 +74,9 @@ class _BackgroundSpectrumMixin(_BackgroundMixin):
                                                        max_ndim=1)
         if exposure is None:
             raise ValueError('exposure must be specified')
-        exp_arr = np.asarray(exposure, dtype=float)
-        if exp_arr.ndim == 0:
-            exp_arr = np.full(num_bins, exp_arr, dtype=float)
-        else:
-            exp_arr = exp_arr.ravel()
         
-        super().__init__(rates * exp_arr, axes=axes, exposure=exp_arr, 
-                         count_uncerts=rate_uncertainty * exp_arr, **kwargs)
+        super().__init__(rates * exposure, axes=axes, exposure=exposure, 
+                         count_uncerts=rate_uncertainty * exposure, **kwargs)
 
 
 class _BackgroundRatesMixin(_BackgroundMixin):

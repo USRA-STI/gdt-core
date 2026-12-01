@@ -308,7 +308,7 @@ class TestBackgroundSpectrum(unittest.TestCase):
         self.assertListEqual(sliced.rate_uncertainty.tolist(), [5.0, 1.7, 0.3])     
         self.assertListEqual(sliced.lo_edges.tolist(), [50., 180., 320.])     
         self.assertListEqual(sliced.hi_edges.tolist(), [180., 320., 500.])     
-        self.assertListEqual(sliced.exposure.tolist(), [2.0]*3)     
+        self.assertEqual(sliced.exposure, 2.0)     
 
     def test_sum(self):
         summed = BackgroundSpectrum.sum([self.bins, self.bins])
@@ -319,7 +319,7 @@ class TestBackgroundSpectrum(unittest.TestCase):
 
         self.assertListEqual(summed.lo_edges.tolist(), self.bins.lo_edges.tolist())
         self.assertListEqual(summed.hi_edges.tolist(), self.bins.hi_edges.tolist())
-        self.assertListEqual(summed.exposure.tolist(), [4.0]*5)
+        self.assertEqual(summed.exposure, 4.0)
 
         slice1 = self.bins.slice(100.0, 350.0)
         with self.assertRaises(ValueError):
@@ -602,7 +602,7 @@ class TestBackgroundChannelSpectrum(unittest.TestCase):
         self.assertListEqual(sliced.rate_uncertainty.tolist(), [5.0, 1.7, 0.3])     
         self.assertListEqual(sliced.lo_edges.tolist(), [2 ,3 ,4])     
         self.assertListEqual(sliced.hi_edges.tolist(), [2, 3, 4])     
-        self.assertListEqual(sliced.exposure.tolist(), [2.0]*3)     
+        self.assertEqual(sliced.exposure, 2.0)     
 
     def test_sum(self):
         summed = BackgroundChannelSpectrum.sum([self.bins, self.bins])
@@ -613,7 +613,7 @@ class TestBackgroundChannelSpectrum(unittest.TestCase):
 
         self.assertListEqual(summed.lo_edges.tolist(), self.bins.lo_edges.tolist())
         self.assertListEqual(summed.hi_edges.tolist(), self.bins.hi_edges.tolist())
-        self.assertListEqual(summed.exposure.tolist(), [4.0]*5)
+        self.assertEqual(summed.exposure, 4.0)
 
         slice1 = self.bins.slice(2, 4)
         with self.assertRaises(ValueError):
@@ -632,6 +632,4 @@ class TestBackgroundChannelSpectrum(unittest.TestCase):
             BackgroundChannelSpectrum(self.bins.rates, self.bins.rate_uncertainty[1:], 
                                self.bins.lo_edges, self.bins.exposure)
   
-
-        
-        
+       
