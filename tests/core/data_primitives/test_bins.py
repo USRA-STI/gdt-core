@@ -129,6 +129,20 @@ class TestBins(unittest.TestCase):
         assert int_bin.lo_edges == 0.0
         assert int_bin.hi_edges == 6.5
         
+        # integration starts before the data range
+        int_bin = self.bins.integrate(start=-1)
+        assert int_bin.counts == 67
+        assert np.isclose(int_bin.count_uncertainty, 8.18535277, atol=1e-6)
+        assert int_bin.lo_edges == 0.0
+        assert int_bin.hi_edges == 6.5
+
+        # integration ends after the data range
+        int_bin = self.bins.integrate(stop=10.0)
+        assert int_bin.counts == 67
+        assert np.isclose(int_bin.count_uncertainty, 8.18535277, atol=1e-6)
+        assert int_bin.lo_edges == 0.0
+        assert int_bin.hi_edges == 6.5
+        
         # invalid axis
         with self.assertRaises(ValueError):
             self.bins.integrate(axis=-2)

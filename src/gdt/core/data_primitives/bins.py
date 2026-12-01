@@ -240,11 +240,15 @@ class BaseBins:
         # determine start and stop of the range to integrate
         if start is not None:
             start_idx = target_axis.index(start)
+            if start_idx is None:
+                start_idx = 0
         else:
             start_idx = 0
-            
+        
         if stop is not None:
-            stop_idx = target_axis.index(stop) + 1
+            stop_idx = target_axis.index(stop)
+            stop_idx = stop_idx + 1 if stop_idx is not None \
+                       else len(target_axis)
         else:
             stop_idx = num_bins
 
