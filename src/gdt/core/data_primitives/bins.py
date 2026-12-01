@@ -1000,7 +1000,6 @@ class EnergyBins(ExposureBins):
         return super().sum(bins_list, atol=atol, sum_weights=True)     
 
 
-
 class BaseTimeSpectraBins(BaseExposureBins):
     """Intermediate base class for 2D Time-Channel and Time-Energy bins.
     Manages the shared Time axis (axis 0), exposure, and spectrum quality flags.
