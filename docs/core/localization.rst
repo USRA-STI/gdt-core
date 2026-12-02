@@ -92,6 +92,15 @@ includes the prior. The nominal two-coordinate likelihood-ratio confidence
 area uses a chi-squared threshold. Probability-map containment uses enclosed
 probability mass.
 
+Worked example
+--------------
+
+The :doc:`Fermi/GBM localization notebook <../examples/GBM_atmospheric_localization>`
+uses the same observed counts, interval, spectral template, and visible sky to
+compare direct templates with direct plus atmospheric templates. Its example
+helper implements the instrument-specific calibration and verifies the public
+data against checksums before use.
+
 Reference/API
 -------------
 
