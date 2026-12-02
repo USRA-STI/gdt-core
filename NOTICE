@@ -22,8 +22,7 @@ Analysis performed with GDT and published needs to use the following citation:
       url = {https://github.com/USRA-STI/gdt-core}
 }
 
-The all-sky response and localization algorithms and HDF5 layouts were
-adapted from bc-tools (https://gitlab.com/burstcube/bc-tools).
+This distribution includes algorithms adapted from bc-tools (https://gitlab.com/burstcube/bc-tools).
 
 MIT License
 
