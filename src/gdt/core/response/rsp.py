@@ -31,9 +31,9 @@ import astropy.io.fits as fits
 import numpy as np
 from scipy.interpolate import interp1d
 
-from .data_primitives import ResponseMatrix, EnergyBins, TimeBins
-from .file import FitsFileContextManager
-from .headers import FileHeaders
+from ..data_primitives import ResponseMatrix, EnergyBins, TimeBins
+from ..file import FitsFileContextManager
+from ..headers import FileHeaders
 
 __all__ = ['Rsp', 'Rsp2']
 
@@ -100,7 +100,8 @@ class Rsp(FitsFileContextManager):
         """(float): The end time of the interval over which the DRM is valid"""
         return self._tstop
 
-    def fold_spectrum(self, function, params, channel_mask=None, exposure=1.0):
+    def fold_spectrum(self, function, params, channel_mask=None, exposure=1.0, *,
+                      method='centroid'):
         """Fold a photon spectrum through a DRM to get a count spectrum.
         This function differs from 
         :meth:`~.data_primitives.ResponseMatrix.fold_spectrum` by
@@ -119,6 +120,7 @@ class Rsp(FitsFileContextManager):
                 A Boolean mask where True indicates the channel is to be used 
                 for folding and False indicates the channel is to not be used 
                 for folding.  If omitted, all channels are used.
+            method (str): Photon-bin weighting, either centroid or integral.
             exposure (float, optional): The exposure in seconds. Default is 1.
         
         Returns:        
@@ -132,7 +134,7 @@ class Rsp(FitsFileContextManager):
             raise ValueError('exposure must be positive')
         
         count_spec = self.drm.fold_spectrum(function, params, 
-                                            channel_mask=channel_mask)
+                                            channel_mask=channel_mask, method=method)
         counts = count_spec * exposure
         lo_edges = self.ebounds.low_edges()
         hi_edges = self.ebounds.high_edges()

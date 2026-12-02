@@ -440,6 +440,60 @@ interpolation when weighting, too.
            [ 0.88444777,  7.99361656, 18.02482166,  4.38865223]])
 
 
+Far-field response catalogs
+===========================
+
+:class:`~gdt.core.response.InstrumentResponse` reads a HEALPix catalog in the
+HDF5 format produced by bc-tools and gdt-response-creator. Open the file in a
+context manager. Each detector has its own incident-energy and recorded-channel
+axes. Selecting a direction reads at most four pixel matrices from disk.
+
+.. code-block:: python
+
+    import astropy.units as u
+    from astropy.coordinates import SkyCoord
+    from gdt.core.coords import SpacecraftFrame
+    from gdt.core.response import InstrumentResponse
+    from gdt.core.spectra.functions import PowerLaw
+
+    direction = SkyCoord(az=25 * u.deg, el=60 * u.deg, frame=SpacecraftFrame())
+    with InstrumentResponse.open("irf.h5") as irf:
+        detector = irf.detectors[0]
+        drm = irf.get_drm(detector, coords=direction)
+        area = irf.effective_area(detector, 100 * u.keV, coords=direction)
+        table = irf.fold_spectrum(PowerLaw(), [0.01, -2., 100.])
+
+    # A creator single-direction HDF5 file contains histpy detector groups.
+    single = InstrumentResponse.read_drm("drm.h5", detector)
+
+``get_drm`` and ``read_drm`` return the standard GDT
+:class:`~gdt.core.data_primitives.ResponseMatrix` in cm². Supply ``pix=`` for
+a native pixel or ``coords=..., interp=False`` for the containing pixel. For
+the historical effective-area convention, ``irf.effective_area`` interpolates
+area linearly in log energy between photon-bin centers. Supply ``channel=``
+to use a single measured channel.
+
+Given ordered per-direction histpy files, ``InstrumentResponse.from_drm_files(
+files, filename, ordering='ring')`` writes a complete HDF5 grid. The file list
+follows the specified pixel order. File attributes ``nside`` and ``scheme``
+identify the HEALPix layout. Older files can use the boolean ``nested`` flag
+or omit ordering for RING. Each root detector dataset has shape
+``(pixel, photon bin, measured channel)`` and attributes
+``photon_energy_binning`` and ``energy_channels_binning`` in keV. Single-pixel
+histpy files retain any simulated weight variances. The legacy all-sky catalog
+and GDT ResponseMatrix store effective areas only.
+
+``ResponseMatrix.fold_spectrum``, ``Rsp.fold_spectrum`` and
+``InstrumentResponse.fold_spectrum`` share the same numerical folding path.
+``method='centroid'`` multiplies the spectrum at the geometric photon-bin
+center by the bin width. This is the default for existing GDT single-response
+calls. ``method='integral'`` integrates the photon flux across each bin using
+the GDT spectral integration convention. The latter is the default for all-sky
+tables and matches the bin-integrated interpretation of the archived catalogs.
+Both methods multiply per-bin photon flux by the detector matrix. The choice
+matters for broad incident bins and steep spectra. For localization with the
+folded table, see :doc:`localization`.
+
 Reference/API
 =============
 

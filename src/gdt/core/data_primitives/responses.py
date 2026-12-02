@@ -29,6 +29,7 @@
 import numpy as np
 from scipy.interpolate import interp1d
 from scipy.integrate import trapezoid
+from ._folding import photon_flux, fold_matrix
 from .bins import Bins
 from .intervals import Ebounds
 
@@ -187,7 +188,7 @@ class ResponseMatrix():
         effarea = 10.0**effarea_interpolator(energy)
         return effarea
 
-    def fold_spectrum(self, function, params, channel_mask=None):
+    def fold_spectrum(self, function, params, channel_mask=None, *, method='centroid'):
         """Fold a photon spectrum through a DRM to get a count spectrum
         
         Args: 
@@ -198,6 +199,9 @@ class ResponseMatrix():
                 evaluation of the photon model in units of ph/s-cm^2-keV.
             params (list of float): A list of parameter values to be passed to
                                    the photon spectrum function
+            method (str): Use the established geometric-centroid rule or integrate
+                the spectrum over each incident bin ('integral'). A GDT spectral
+                Function or a callable taking (params, energy) is accepted.
             channel_mask (np.array, optional): 
                 A boolean mask where True indicates the channel is to be used 
                 for folding and False indicates the channel is to not be used 
@@ -210,13 +214,8 @@ class ResponseMatrix():
         if channel_mask is not None:
             drm = drm[:, channel_mask]
 
-        # evaluate photon model
-        photon_model = function(params, self.photon_bin_centroids)
-
-        # fold photon model through DRM
-        counts = np.dot(drm.T, photon_model * self.photon_bin_widths)
-
-        return counts
+        weights = photon_flux(function, params, self._emin, self._emax, method)
+        return fold_matrix(drm, weights)
 
     def photon_effective_area(self):
         """Returns the effective area as a function of incident photon energy
