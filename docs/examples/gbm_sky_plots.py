@@ -24,14 +24,15 @@ def _map_xy(lon, lat, center_lon):
 
 
 def _sky_background(ax, earth_lon, earth_lat, radius, *, center_lon, xlabel, ylabel,
-                    longitude_label_lat=0):
+                    longitude_label_lat=0, fill_earth=True):
     """Draw the apparent Earth disk by angular distance, including across the seam."""
     x, y = np.meshgrid(np.linspace(-np.pi, np.pi, 721),
                        np.linspace(-np.pi/2, np.pi/2, 361))
     longitude = center_lon*u.deg - x*u.rad
     distance = angular_separation(longitude, y*u.rad, earth_lon, earth_lat).to_value(u.deg)
-    ax.contourf(x, y, distance, levels=[0, radius.to_value(u.deg)], colors=[_WATER],
-                alpha=0.60, zorder=0)
+    if fill_earth:
+        ax.contourf(x, y, distance, levels=[0, radius.to_value(u.deg)], colors=[_WATER],
+                    alpha=0.60, zorder=0)
     ax.contour(x, y, distance, levels=[radius.to_value(u.deg)], colors=[_LIMB],
                linewidths=1, zorder=1)
     ax.plot(*_map_xy(earth_lon, earth_lat, center_lon), marker='D', markersize=5,
@@ -49,6 +50,18 @@ def _sky_background(ax, earth_lon, earth_lat, radius, *, center_lon, xlabel, yla
     return x, y, longitude, y*u.rad
 
 
+def _detail_grid(regions, reference, nside):
+    """Sample ICRS RING pixels in longitude/latitude offsets from Swift/XRT."""
+    selected = np.flatnonzero(np.logical_or.reduce(list(regions.values())))
+    lon, lat = hp.pix2ang(nside, selected, lonlat=True)
+    farthest = SkyCoord(lon, lat, unit='deg').separation(reference).deg.max()
+    extent = np.ceil(farthest) + 3
+    dx, dy = np.meshgrid(np.linspace(-extent, extent, 400), np.linspace(-extent, extent, 400))
+    coords = SkyCoord(lon=dx*u.deg, lat=dy*u.deg, frame=reference.skyoffset_frame()).icrs
+    pixels = hp.ang2pix(nside, coords.ra.deg, coords.dec.deg, lonlat=True)
+    return dx, dy, pixels, extent
+
+
 def plot_localizations(regions, peaks, reference, earth, radius, *, nside):
     """Earth mask and localizations in ICRS, with a source-centered close-up."""
     fig = plt.figure(figsize=(12, 4.6), layout='constrained')
@@ -64,13 +77,7 @@ def plot_localizations(regions, peaks, reference, earth, radius, *, nside):
     sky.set_title('Earth occultation at signal midpoint', pad=13)
 
     origin = reference.skyoffset_frame()
-    selected = np.flatnonzero(np.logical_or.reduce(list(regions.values())))
-    lon, lat = hp.pix2ang(nside, selected, lonlat=True)
-    farthest = SkyCoord(lon, lat, unit='deg').separation(reference).deg.max()
-    extent = np.ceil(farthest) + 3
-    dx, dy = np.meshgrid(np.linspace(-extent, extent, 400), np.linspace(-extent, extent, 400))
-    coords = SkyCoord(lon=dx*u.deg, lat=dy*u.deg, frame=origin).icrs
-    detail_pixels = hp.ang2pix(nside, coords.ra.deg, coords.dec.deg, lonlat=True)
+    dx, dy, detail_pixels, extent = _detail_grid(regions, reference, nside)
     detail.set(xlim=[extent, -extent], ylim=[-extent, extent], aspect='equal',
                xlabel='Longitude offset from Swift/XRT (deg)',
                ylabel='Latitude offset (deg)', title='90% regions near GRB 160408A')
@@ -101,6 +108,47 @@ def plot_localizations(regions, peaks, reference, earth, radius, *, nside):
                         Line2D([], [], linestyle='none', marker='D', ms=5,
                                color=_LIMB, label='Geocenter')],
                loc='upper center', bbox_to_anchor=(0.5, -0.15), ncol=2, frameon=False)
+    return fig
+
+
+def plot_statistic_maps(ts, density, regions, peaks, reference, earth, radius, *, nside):
+    """Compare all-sky likelihood-ratio TS and local sky density in deg⁻²."""
+    fig = plt.figure(figsize=(12, 7.8), layout='constrained')
+    grid = fig.add_gridspec(2, 3, width_ratios=[1, 1, 0.035])
+    dx, dy, detail_pixels, extent = _detail_grid(regions, reference, nside)
+    max_ts = max(values.max() for values in ts.values())
+    max_density = max(values.max() for values in density.values())
+    for col, label in enumerate(ts):
+        sky = fig.add_subplot(grid[0, col], projection='mollweide')
+        x, y, ra, dec = _sky_background(
+            sky, earth.ra, earth.dec, radius, center_lon=180,
+            xlabel='Right ascension (ICRS)', ylabel='Declination', fill_earth=False)
+        # Use the pixel at each display cell's center to retain the HEALPix values.
+        lon = (ra[:-1, :-1] + ra[1:, 1:]) / 2
+        lat = (dec[:-1, :-1] + dec[1:, 1:]) / 2
+        pixels = hp.ang2pix(nside, lon.to_value(u.deg), lat.to_value(u.deg), lonlat=True)
+        ts_image = sky.pcolormesh(x, y, ts[label][pixels], cmap='YlOrRd',
+                                 vmin=0, vmax=max_ts, zorder=-1, rasterized=True)
+        peak_ra, peak_dec = hp.pix2ang(nside, np.argmax(ts[label]), lonlat=True)
+        sky.plot(*_map_xy(peak_ra*u.deg, peak_dec*u.deg, 180), '*',
+                 ms=10, mfc='white', mec='black', zorder=4)
+        sky.set_title(label, fontsize=13)
+
+        detail = fig.add_subplot(grid[1, col])
+        density_image = detail.pcolormesh(dx, dy, density[label][detail_pixels], shading='nearest',
+                                          cmap='Blues', vmin=0, vmax=max_density, rasterized=True)
+        detail.contour(dx, dy, regions[label][detail_pixels], levels=[0.5],
+                       linewidths=1, colors='0.3', linestyles='--')
+        detail.plot(0, 0, '*', ms=11, mfc='gold', mec='black', label='Swift/XRT')
+        peak = peaks[label].transform_to(reference.skyoffset_frame())
+        detail.plot(peak.lon.deg, peak.lat.deg, 'o', ms=7, mfc='none', mec='#c93f10',
+                    mew=1.7, label='Native peak')
+        detail.set(xlim=(extent, -extent), ylim=(-extent, extent), aspect='equal',
+                   xlabel='Longitude offset from Swift/XRT (deg)', ylabel='Latitude offset (deg)')
+        detail.legend(loc='lower left', fontsize=8)
+
+    fig.colorbar(ts_image, cax=fig.add_subplot(grid[0, 2]), label='Likelihood-ratio TS')
+    fig.colorbar(density_image, cax=fig.add_subplot(grid[1, 2]), label='Posterior density (deg⁻²)')
     return fig
 
 
