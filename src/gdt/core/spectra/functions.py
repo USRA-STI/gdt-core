@@ -185,25 +185,22 @@ class Function(ABC):
 
     def integrate(self, params, erange, num_points=1000, log=True,
                   energy=False):
-        """Integrate the function over energy to produce a flux.
-        
+        """Integrate the spectrum between two photon energies.
+
         Args:
-            params (iterable): The parameter vector, which can be of length 
-                               :attr:`nparams` or equal to the length of the 
-                               non-fixed (free) parameters.
-            erange (float, float): The energy range over which to integrate
-            num_points (int, optional): The number of points used for 
-                                        integration. Default is 1000.
-            log (bool, optional): If True, the integration grid is made in 
-                                  log-space, otherwise it is linear. Default 
-                                  is True.
-            energy (bool, optional): If True, perform integration of E*F(E) to 
-                                     produce an energy flux, otherwise 
-                                     integration is over F(E) to produce a 
-                                     photon flux. Default is False.
-        
-        Returns:        
-            (float)
+            params (sequence of float): Full parameter vector or free parameters.
+                Fixed parameters take their current defaults in the latter case.
+            erange (tuple of float): Lower and upper photon energies in keV.
+            num_points (int, optional): Number of grid points used by sampled
+                integration. Defaults to 1000.
+            log (bool, optional): Use logarithmic spacing for the sampling grid
+                (default). False uses linear spacing.
+            energy (bool, optional): Return energy flux when True, photon flux
+                when False (default).
+
+        Returns:
+            (float): Integrated photon flux in ph cm⁻² s⁻¹ or energy flux
+            in erg cm⁻² s⁻¹.
         """
         # If given all params, use eval
         if len(params) == self.nparams:
@@ -410,7 +407,22 @@ class SuperFunction(Function):
         return ((left, params[:left.nparams]), (right, params[left.nparams:]))
 
     def integrate(self, params, erange, num_points=1000, log=True, energy=False):
-        """Integrate a composite spectrum, adding delta-line fluxes exactly."""
+        """Integrate a composite spectrum over a photon-energy interval.
+
+        Sums containing a :class:`Mono` line integrate each component separately.
+        Other composites use the grid described in :meth:`Function.integrate`.
+
+        Args:
+            params (sequence of float): Full or free parameter vector, with
+                component parameters in composition order.
+            erange (tuple of float): Lower and upper photon energies in keV.
+            num_points (int, optional): Points per sampled integration, default 1000.
+            log (bool, optional): Logarithmic (default) or linear sampling grid.
+            energy (bool, optional): Return energy flux if True. Defaults to False.
+
+        Returns:
+            (float): Photon flux in ph cm⁻² s⁻¹ or energy flux in erg cm⁻² s⁻¹.
+        """
         if self._line_terms is None:
             return super().integrate(params, erange, num_points, log, energy)
         return sum(model.integrate(values, erange, num_points, log, energy)
@@ -458,11 +470,26 @@ class _AnalyticIntegral(Function):
     """Integrate a model's zeroth or first energy moment on one interval."""
 
     def integrate(self, params, erange, num_points=1000, log=True, energy=False):
-        """Return the analytic photon flux or energy flux (erg cm⁻² s⁻¹).
+        """Integrate the model over a photon-energy interval.
 
-        Accept the same arguments as Function.integrate. The result is
-        independent of num_points and log. Fixed parameters keep their
-        current default values when only the free parameters are supplied.
+        Uses the model's bin integral. A subclass that overrides its pointwise
+        spectrum falls back to :meth:`Function.integrate`. For a :class:`Mono`
+        line, the lower bound belongs to the interval and the upper bound does
+        not.
+
+        Args:
+            params (sequence of float): Full parameter vector or free parameters.
+                Omitted fixed parameters take their current defaults.
+            erange (tuple of float): Lower and upper photon energies in keV.
+            num_points (int, optional): Points for the sampled fallback, default
+                1000. Analytic integrals are independent of grid resolution.
+            log (bool, optional): Logarithmic (default) or linear spacing for
+                the sampled fallback.
+            energy (bool, optional): True integrates the first energy moment.
+                False (default) gives the photon flux.
+
+        Returns:
+            (float): Photon flux in ph cm⁻² s⁻¹ or energy flux in erg cm⁻² s⁻¹.
         """
         # A subclass can customize eval without supplying an antiderivative
         # for its new spectrum; keep integrating that actual spectrum.
@@ -1276,10 +1303,18 @@ class Mono(_AnalyticIntegral):
     energy (keV). The energy is fixed by default. Set its value through
     ``default_values`` when fitting the flux with free parameters.
 
-    A delta line has no finite pointwise photon density. Use ``integrate``
-    on an energy range or fold the model with a response. Both folding
-    methods assign its full flux to the incident bin containing the line,
-    including the lower edge and excluding the upper edge.
+    :meth:`integrate` returns the flux in an energy interval. Both methods of
+    :meth:`~gdt.core.data_primitives.ResponseMatrix.fold_spectrum` assign the
+    full flux to the incident bin containing the line. A bin includes its
+    lower edge and excludes its upper edge.
+
+    Example:
+        A line at a shared bin edge contributes to the higher-energy bin.
+
+        >>> from gdt.core.spectra.functions import Mono
+        >>> line = Mono()
+        >>> [float(line.integrate([3., 100.], band)) for band in [(50., 100.), (100., 200.)]]
+        [0.0, 3.0]
     """
     nparams = 2
     param_list = [('A', 'ph/s/cm^2', 'Integrated line flux'),
@@ -1297,7 +1332,18 @@ class Mono(_AnalyticIntegral):
         self.min_values = self.min_values.copy()
 
     def eval(self, params, x):
-        """A delta line must be integrated over an energy interval."""
+        """Pointwise evaluation is undefined for a delta line.
+
+        Args:
+            params (sequence of float): Integrated flux in ph cm⁻² s⁻¹ and line
+                energy in keV.
+            x (np.ndarray): Evaluation energies in keV.
+
+        Raises:
+            ValueError: A delta line requires an energy interval. Use
+                :meth:`integrate` or
+                :meth:`~gdt.core.data_primitives.ResponseMatrix.fold_spectrum`.
+        """
         raise ValueError('Mono has no pointwise photon density. Use integrate() '
                          'with energy bounds or fold_spectrum() with a response.')
 

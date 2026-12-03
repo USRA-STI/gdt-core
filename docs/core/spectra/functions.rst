@@ -132,16 +132,17 @@ integral includes its logarithmic limit. Band splits bins that cross its join.
 The cutoff models use incomplete gamma integrals for their physical Epeak
 parameters. Comptonized also preserves its historical zero at index −2 and
 uses numerical integration for the rising exponential at indices below −2.
-The general Function and composites of ordinary pointwise spectra use sampled integration. The
-``num_points`` and ``log`` settings control that sampled grid.
+The general Function and composites of ordinary pointwise spectra use sampled
+integration. The ``num_points`` and ``log`` settings control that sampled grid.
 
 For GaussLine, the amplitude is the integrated photon flux and the width
 is the FWHM in keV. Its bin integral uses Gaussian probabilities at the
-specified edges, so a narrow line close to an edge can contribute to two
-channels. For exactly zero FWHM, a line contributes its full flux to the
+specified edges, so a narrow line close to an edge can contribute to adjacent
+incident-energy bins. For exactly zero FWHM, a line contributes its full flux to the
 half-open photon bin containing the centroid (lower edge included).
-The integral folding method on a GDT response uses these model integrals
-before applying the response matrix.
+:meth:`~gdt.core.data_primitives.ResponseMatrix.fold_spectrum` with
+``method='integral'`` uses these per-bin photon fluxes to predict measured-channel
+rates. See :ref:`response-allsky` to apply the same model across a sky grid.
 
 Monoenergetic sources
 ---------------------

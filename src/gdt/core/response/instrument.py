@@ -44,11 +44,22 @@ def _read_histogram(path, detector):
 
 
 class InstrumentResponse:
-    """Read an all-sky HDF5 response, keeping the matrices on disk.
+    """A far-field catalog of detector response matrices on a spacecraft HEALPix grid.
 
-    Each detector dataset has axes (HEALPix pixel, photon energy, recorded
-    channel), values in cm² and energy edges in keV. Files without ordering
-    metadata use the historical RING convention. Close with a context manager.
+    Each HDF5 detector dataset has shape (pixel, incident-energy bin, measured
+    channel), areas in cm² and energy edges in keV. Use :meth:`get_drm` for one
+    direction or :meth:`fold_spectrum` to predict count rates over the sky.
+    Matrices stay on disk until read. Use a context manager or call :meth:`close`.
+
+    Parameters:
+        filename (str or pathlib.Path): Path to an all-sky HDF5 catalog.
+
+    Attributes:
+        filename (pathlib.Path): Path to the open catalog.
+        detectors (tuple of str): Detector dataset names.
+        nside (int): HEALPix resolution parameter.
+        npix (int): Number of directions, equal to ``12 * nside**2``.
+        ordering (str): Pixel order, either ``'ring'`` or ``'nested'``.
     """
 
     def __init__(self, filename):
@@ -79,24 +90,50 @@ class InstrumentResponse:
 
     @property
     def nested(self):
-        """Whether the on-disk pixels are in NESTED order."""
+        """(bool): True if the on-disk pixels use NESTED order."""
         return self.ordering == 'nested'
 
     @classmethod
     def open(cls, filename):
-        """Open a legacy or creator-produced HEALPix response catalog."""
+        """Open an all-sky catalog written by bc-tools or gdt-response-creator.
+
+        Args:
+            filename (str or pathlib.Path): Path to the HDF5 catalog.
+
+        Returns:
+            (:class:`InstrumentResponse`): The open response catalog.
+        """
         return cls(filename)
 
     def energy_edges(self, detector):
-        """Incident and recorded energy edges for one detector as keV quantities."""
+        """Return one detector's incident-energy and measured-channel edges.
+
+        Args:
+            detector (str): Name in :attr:`detectors`.
+
+        Returns:
+            (tuple of astropy.units.Quantity): Two one-dimensional arrays in
+            keV, in incident then measured order. Each has one more element
+            than the number of bins along its axis.
+        """
         photon, channel = self._edges[detector]
         return photon * u.keV, channel * u.keV
 
     def get_drm(self, detector, *, pix=None, coords=None, interp=True):
-        """Select a pixel or a scalar spacecraft direction and return a ResponseMatrix.
+        """Read the detector response matrix for one incidence direction.
 
-        Directions are interpolated over four HEALPix neighbors by default.
-        Set interp=False for the response of the containing pixel.
+        Args:
+            detector (str): Name in :attr:`detectors`.
+            pix (int, optional): Zero-based pixel index in the catalog's
+                :attr:`ordering`. Supply either ``pix`` or ``coords``.
+            coords (astropy.coordinates.SkyCoord, optional): Scalar far-field
+                direction in a :class:`~gdt.core.coords.SpacecraftFrame`.
+            interp (bool, optional): For coordinates, interpolate among four
+                HEALPix neighbors (default). False returns the containing pixel.
+
+        Returns:
+            (:class:`~gdt.core.data_primitives.ResponseMatrix`): Matrix in cm²
+            with incident-energy rows and measured-channel columns.
         """
         if (pix is None) == (coords is None):
             raise ValueError('specify exactly one of pix or coords')
@@ -119,12 +156,27 @@ class InstrumentResponse:
 
     def effective_area(self, detector, energy, *, channel=None, pix=None, coords=None,
                        interp=True):
-        """Legacy effective area at photon energy, summed or by recorded channel.
+        """Interpolate the effective area at one or more incident energies.
 
-        Interpolate area linearly between logarithmic photon-bin centroids,
-        holding the first/last centroid value within its edge bin. Energy is
-        a keV value or quantity. Return area in cm². ResponseMatrix itself
-        retains the separate GDT effective-area interpolation convention.
+        The area varies linearly with log energy between geometric bin centers.
+        The nearest center's area applies between an outer center and its edge.
+
+        Args:
+            detector (str): Name in :attr:`detectors`.
+            energy (array-like or astropy.units.Quantity): Incident energies
+                within the detector's photon-energy bounds. Bare values are keV.
+            channel (int, optional): Zero-based measured channel. The default
+                sums the area over all measured channels.
+            pix (int, optional): Native pixel index. Supply either ``pix`` or
+                ``coords``, as in :meth:`get_drm`.
+            coords (astropy.coordinates.SkyCoord, optional): Scalar far-field
+                direction in a :class:`~gdt.core.coords.SpacecraftFrame`.
+            interp (bool, optional): Interpolate between sky pixels for
+                ``coords`` (default). False selects the containing pixel.
+
+        Returns:
+            (astropy.units.Quantity): Effective area in cm² with the shape of
+            ``energy``.
         """
         drm = self.get_drm(detector, pix=pix, coords=coords, interp=interp)
         energy = _as_values(energy, u.keV)
@@ -141,11 +193,33 @@ class InstrumentResponse:
 
     def fold_spectrum(self, function, params, *, method='integral', channel_masks=None,
                       template_name=None, amplitude=1):
-        """Fold a GDT photon function into a spacecraft-frame HEALPix rate table.
+        """Fold one incident spectrum through every selected detector and pixel.
 
-        Optional masks map detector names to boolean arrays (group, channel).
-        The default retains each recorded channel. A mask may select a subset
-        of detectors. Amplitude records the reference normalization of the model.
+        Args:
+            function (:class:`~gdt.core.spectra.functions.Function` or callable):
+                GDT photon model or a function of ``(params, energy_keV)``
+                returning differential flux in ph cm⁻² s⁻¹ keV⁻¹.
+            params (sequence of float): Model parameters. A GDT model accepts
+                the full parameter vector or its free parameters.
+            method (str, optional): ``'integral'`` (default) integrates photon
+                flux in each incident bin. ``'centroid'`` uses the geometric
+                centroid times the bin width. Both integrate a
+                :class:`~gdt.core.spectra.functions.Mono` line exactly.
+            channel_masks (dict, optional): Map selected detector names to
+                boolean arrays of shape (group, measured channel). Each row
+                selects channels to sum. Groups must be disjoint and nonempty.
+                The default retains every channel of every detector separately.
+            template_name (str, optional): Label for the folded spectrum.
+                Defaults to the model name or callable's type name.
+            amplitude (float or astropy.units.Quantity, optional): Positive
+                reference normalization of the input spectrum. Supply a
+                dimensionless scale (default 1), photon flux, differential
+                photon flux or energy flux. The rates already include the
+                normalization in ``params``.
+
+        Returns:
+            (:class:`~gdt.core.localization.HealpixLocalLocTable`): Expected
+            rates in counts/s, indexed by detector, pixel and channel group.
         """
         from ..localization.tables import HealpixLocalLocTable, channel_groups
 
@@ -169,27 +243,48 @@ class InstrumentResponse:
                 channel_rates = fold_matrix(dataset[part], weights)
                 rates[detector][part] = channel_rates if channel_masks is None else channel_rates @ mask.T
         name = template_name or getattr(function, 'name', type(function).__name__)
-        return HealpixLocalLocTable(rates, ordering=self.ordering, channel_masks=masks,
-                                    template_name=name, amplitude=amplitude)
+        return HealpixLocalLocTable.from_data(rates, ordering=self.ordering,
+                                              channel_masks=masks, template_name=name,
+                                              amplitude=amplitude)
 
     @staticmethod
     def read_drm(filename, detector):
-        """Read one detector's histpy Histogram from a single-direction HDF5 file.
+        """Read a single-direction histpy response for one detector.
 
-        The energy and channels axes specify incident and measured energies,
-        respectively. Unitless legacy axes mean keV, and unitless contents
-        mean cm². Return a GDT ResponseMatrix with the regular bins.
+        Args:
+            filename (str or pathlib.Path): HDF5 file containing detector
+                histograms with axes labeled ``energy`` and ``channels``.
+                Unitless axes denote keV and unitless contents denote cm².
+            detector (str): Detector histogram name.
+
+        Returns:
+            (:class:`~gdt.core.data_primitives.ResponseMatrix`): Regular-bin
+            effective areas in cm², with incident-energy rows and measured-channel
+            columns. The energy bounds of both axes are in keV.
         """
         photon, channel, values = _read_histogram(filename, detector)
         return ResponseMatrix(values, photon[:-1], photon[1:], channel[:-1], channel[1:])
 
     @classmethod
     def from_drm_files(cls, files, filename, *, ordering='ring', detectors=None):
-        """Assemble one histpy HDF5 file per pixel into a new HEALPix catalog.
+        """Assemble one single-direction file per pixel into an all-sky catalog.
 
-        Each file contains one two-axis Histogram per detector with labels
-        'energy' and 'channels'. Unitless legacy edges/contents denote keV/cm².
-        Input files are in the requested HEALPix order. Publication is atomic.
+        Args:
+            files (iterable of paths): Complete set of histpy files accepted by
+                :meth:`read_drm`, in pixel-index order. All files must contain
+                the same detectors. Each selected detector must have consistent
+                bin edges across pixels.
+            filename (str or pathlib.Path): Destination HDF5 path.
+            ordering (str, optional): HEALPix order of the input files,
+                ``'ring'`` (default) or ``'nested'``.
+            detectors (iterable of str, optional): Detectors to include.
+                The default includes all detectors.
+
+        Returns:
+            (:class:`InstrumentResponse`): The new catalog, open for reading.
+
+        Raises:
+            FileExistsError: The destination already exists.
         """
         files = tuple(files)
         filename = Path(filename)

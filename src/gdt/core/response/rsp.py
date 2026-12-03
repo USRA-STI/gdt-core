@@ -102,29 +102,27 @@ class Rsp(FitsFileContextManager):
 
     def fold_spectrum(self, function, params, channel_mask=None, exposure=1.0, *,
                       method='centroid'):
-        """Fold a photon spectrum through a DRM to get a count spectrum.
-        This function differs from 
-        :meth:`~.data_primitives.ResponseMatrix.fold_spectrum` by
-        taking in an optional exposure and returning an 
-        :class:`~.data_primitives.EnergyBins` containing the count spectrum.
-        
-        Args: 
-            function (<function>): 
-                A photon spectrum function.  The function must accept a list of 
-                function parameters as its first argument and an array of photon 
-                energies as its second argument.  The function must return the 
-                evaluation of the photon model in units of ph/s-cm^2-keV.
-            params (list of float): A list of parameter values to be passed to
-                                   the photon spectrum function
-            channel_mask (np.array, optional): 
-                A Boolean mask where True indicates the channel is to be used 
-                for folding and False indicates the channel is to not be used 
-                for folding.  If omitted, all channels are used.
-            method (str): Photon-bin weighting, either centroid or integral.
-            exposure (float, optional): The exposure in seconds. Default is 1.
-        
-        Returns:        
-            (:class:`~.data_primitives.EnergyBins`)
+        """Predict counts in each measured channel for a given live exposure.
+
+        Args:
+            function (:class:`~gdt.core.spectra.functions.Function` or callable):
+                GDT model or function of ``(params, energy_keV)`` returning
+                differential photon flux in ph cm⁻² s⁻¹ keV⁻¹.
+            params (sequence of float): Spectral parameters, as for
+                :meth:`~gdt.core.data_primitives.ResponseMatrix.fold_spectrum`.
+            channel_mask (array-like, optional): Boolean mask of length
+                :attr:`num_chans`. True retains the channel. Defaults to all.
+            exposure (float, optional): Positive live exposure in seconds.
+                Defaults to 1 s.
+            method (str, optional): ``'centroid'`` (default) uses the geometric
+                centroid and width of each photon bin. ``'integral'`` integrates
+                the spectrum over the bin. Both integrate
+                :class:`~gdt.core.spectra.functions.Mono` lines exactly.
+
+        Returns:
+            (:class:`~gdt.core.data_primitives.EnergyBins`): Predicted counts
+            and live exposure in the selected channels. The ``rates`` property
+            gives the same counts/s as folding the underlying matrix.
         """
         try:
             exposure = float(exposure)
