@@ -107,10 +107,10 @@ def test_poisson_profile_matches_independent_scalar_maximum():
         reference = minimize_scalar(nll, bounds=(0., 50.), method='bounded')
         assert_allclose(scale[i], reference.x, rtol=1e-5)
         assert_allclose(loglike[i], -reference.fun, rtol=1e-10)
-    assert scale[-1] == 0 and loglike[-1] == pytest.approx(null)
+    assert np.isnan(scale[-1]) and loglike[-1] == pytest.approx(null)
     ll, null, scales = profile_likelihood({'A': [[1.], [0.]]}, {'A': [3.]}, {'A': [0.]})
     assert null == -np.inf and ll[1] == -np.inf
-    assert_allclose(scales, [3., 0.])
+    assert_allclose(scales, [3., np.nan])
     assert_allclose(ll[0], poisson.logpmf(3, 3))
 
 
@@ -142,3 +142,16 @@ def test_healpix_injection_and_prior():
     assert masked.credible_area(1.0) == masked.credible_area(0.9)
     assert_allclose(masked.probability.prob[pix != 7], 0)
     assert masked.best_position.separation(masked.best_fit_position).deg > 1
+
+
+def test_flat_direction_keeps_null_likelihood_on_map():
+    lon, lat = hp.pix2ang(1, np.arange(12), lonlat=True)
+    positions = SkyCoord(az=lon*u.deg, el=lat*u.deg, frame=SpacecraftFrame())
+    rates = np.ones((12, 1))
+    rates[0] = 0.
+    table = SkyGridLocalLocTable(positions, {'X': rates}, template_name='test', amplitude=1.)
+    result = localize(table, {'X': [3]}, {'X': [3]}, frames=attitude(), exposures=1., nside=1)
+    assert np.isnan(result.scale[0])
+    assert_allclose(result.scale[1:], 0.)
+    assert_allclose(result.ts, 0.)
+    assert_allclose(result.probability.prob, np.full(12, 1/12))

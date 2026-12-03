@@ -92,6 +92,41 @@ includes the prior. The nominal two-coordinate likelihood-ratio confidence
 area uses a chi-squared threshold. Probability-map containment uses enclosed
 probability mass.
 
+Fitting the source amplitude
+----------------------------
+
+:class:`~gdt.core.localization.FastNormFit` is the normalization solver used by
+``profile_likelihood`` and ``localize``. It adapts the Newton iterations and
+final Halley update of the
+`bc-tools implementation <https://gitlab.com/burstcube/bc-tools/-/blob/c849285aca3dbc3788879d4c03a2d9852fca82b2/bctools/fitting/fast_norm_fit.py>`_.
+The derivatives follow from the Poisson log likelihood with fixed background.
+Each sky position has one fitted source normalization shared by all its
+detectors and channel groups. Positions are evaluated in batches.
+
+.. code-block:: python
+
+    from gdt.core.localization import FastNormFit
+
+    # Three counts against three expected background counts. The template
+    # predicts one source count per unit amplitude.
+    ts, scale, error, failed = FastNormFit().solve([3], [3], [1])
+    # ts = 0, scale = 0, error = sqrt(3), failed = False
+
+With finite background-only likelihood, an identifiable normalization whose
+first derivative is exactly zero at zero flux is returned immediately. The
+uncertainty comes from the curvature, :math:`\sqrt{-2/TS''(0)}`. An
+entirely zero response has a flat likelihood equal to the null. Its TS is
+zero, while its scale and error are NaN and the standalone fit returns
+``failed=True``. The localization probability map retains that null likelihood.
+
+If a channel has positive counts on zero background, its null log likelihood
+is minus infinity. For directions that can explain the counts, the solver
+starts at a positive lower bound on the maximum and uses the same Newton
+and Halley equations. Such directions have infinite TS against the null;
+the sky map compares their **absolute log likelihoods**. A direction
+predicting zero total counts for an occupied channel at every scale has
+minus-infinite log likelihood and undefined scale.
+
 Worked example
 --------------
 

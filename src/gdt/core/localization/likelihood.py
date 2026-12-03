@@ -10,6 +10,7 @@ from scipy.special import gammaln, logsumexp, xlogy
 from scipy.stats import chi2
 
 from ..healpix import HealPixLocalization
+from .fast_norm_fit import FastNormFit
 
 
 def _observed(values):
@@ -18,46 +19,15 @@ def _observed(values):
     return np.atleast_1d(np.asarray(values, dtype=float))
 
 
-def _profile_rows(source, data, background):
-    """Maximize independent Poisson likelihoods, one source pattern per row."""
-    total = source.sum(axis=1)
-    # Normalize to a distribution over measurements. The fitted number of
-    # source counts is bounded above by the total observed counts.
-    shape = np.divide(source, total[:, None], out=np.zeros_like(source),
-                      where=total[:, None] > 0)
-    weighted = shape * data
-
-    def score(net_counts):
-        mean = background + net_counts[:, None] * shape
-        ratio = np.divide(weighted, mean, out=np.zeros_like(mean), where=mean > 0)
-        ratio[(mean == 0) & (weighted > 0)] = np.inf
-        return ratio.sum(axis=1) - 1
-
-    lower = np.zeros_like(total)
-    positive = score(lower) > 0
-    upper = np.where(positive, data.sum(), 0.)
-    # The log likelihood is concave in source counts. Bracketing its score
-    # includes the physical zero-amplitude solution and avoids dividing by
-    # the observed information for detectors with no counts.
-    for _ in range(48):
-        middle = (lower + upper) / 2
-        increasing = score(middle) > 0
-        lower = np.where(increasing, middle, lower)
-        upper = np.where(increasing, upper, middle)
-    net = (lower + upper) / 2
-    scale = np.divide(net, total, out=np.zeros_like(net), where=total > 0)
-    mean = background + net[:, None] * shape
-    loglike = (xlogy(data, mean) - mean - gammaln(data + 1)).sum(axis=1)
-    return loglike, scale
-
-
 def profile_likelihood(expected, counts, background):
     """Profile one common nonnegative source normalization per direction.
 
     expected maps detectors to reference source counts (direction, group).
     counts and background map the same detectors to observed and expected
     background counts for those groups. Returns (log likelihood per direction,
-    background-only log likelihood, dimensionless scale per direction).
+    background-only log likelihood, dimensionless scale per direction). A
+    direction with no source response has undefined scale (NaN) and the
+    background-only log likelihood.
     """
     if not expected or set(expected) != set(counts) or set(expected) != set(background):
         raise ValueError('expected, observed and background detectors must agree')
@@ -78,11 +48,26 @@ def profile_likelihood(expected, counts, background):
     source = np.concatenate(sources, axis=1)
     null = np.sum(xlogy(data, bkg) - bkg - gammaln(data + 1))
     loglike, scale = np.empty(source.shape[0]), np.empty(source.shape[0])
+    fitter = FastNormFit()
     # Limit peak array size for fine grids and large detector collections.
     batch = max(1, 65536 // data.size)
     for start in range(0, source.shape[0], batch):
         part = slice(start, start + batch)
-        loglike[part], scale[part] = _profile_rows(source[part], data, bkg)
+        rows = source[part]
+        ts, fitted, _, failed = fitter._solve_rows(data, bkg, rows)
+        if np.any(failed):
+            unidentifiable = ~np.any(rows > 0, axis=1)
+            impossible = np.any((rows == 0) & (data > 0) & (bkg == 0), axis=1)
+            if np.any(failed & ~(unidentifiable | impossible)):
+                raise RuntimeError('Poisson template normalization fit did not converge')
+        scale[part] = fitted
+        if np.isfinite(null):
+            loglike[part] = null + ts / 2
+        else:
+            # TS is infinite where a source explains a positive count with
+            # zero background. Compare directions by absolute log likelihood.
+            mean = bkg + np.where(np.isfinite(fitted), fitted, 0.)[:, None] * rows
+            loglike[part] = (xlogy(data, mean) - mean - gammaln(data + 1)).sum(axis=1)
     return loglike, null, scale
 
 
