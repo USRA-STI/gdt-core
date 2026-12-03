@@ -3,6 +3,8 @@
 import numpy as np
 from scipy.integrate import trapezoid
 
+from ..spectra.functions import Function
+
 
 def photon_flux(function, params, lower, upper, method):
     """Photon flux per incident bin in ph cm^-2 s^-1."""
@@ -16,6 +18,14 @@ def photon_flux(function, params, lower, upper, method):
         return evaluate(params, np.sqrt(lower * upper)) * (upper - lower)
     if method != 'integral':
         raise ValueError("method must be 'centroid' or 'integral'")
+    # Rsp and the fitters also take bound model.eval and model.fit_eval
+    # callbacks. Use the same bin integral for those public entry points.
+    model = getattr(function, '__self__', None)
+    if isinstance(model, Function):
+        if function == model.eval and len(params) == model.nparams:
+            function = model
+        elif getattr(function, '__func__', None) is Function.fit_eval and len(params) == sum(model.free):
+            function = model
     if hasattr(function, 'integrate'):
         return np.asarray([function.integrate(params, (lo, hi))
                            for lo, hi in zip(lower, upper)])

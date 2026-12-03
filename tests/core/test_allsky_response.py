@@ -10,7 +10,7 @@ import pytest
 from gdt.core.coords import SpacecraftFrame
 from gdt.core.data_primitives import ResponseMatrix
 from gdt.core.response import InstrumentResponse, Rsp
-from gdt.core.spectra.functions import PowerLaw
+from gdt.core.spectra.functions import GaussLine, PowerLaw
 
 
 def create_catalog(path, scheme):
@@ -78,6 +78,30 @@ def test_integrated_folding_preserves_rsp_default_and_matches_catalog(tmp_path):
                             [2 * folded[1]], rtol=1e-6)
         with pytest.raises(ValueError, match='method'):
             drm.fold_spectrum(model, params, method='other')
+
+
+def test_line_integral_through_rsp_with_bound_evaluators():
+    # A line centered on the common edge puts half its flux in each channel.
+    matrix = ResponseMatrix(np.eye(2), [50., 100.], [100., 200.], [1., 2.], [2., 3.])
+    rsp = Rsp.from_data(matrix)
+    line = GaussLine()
+    line.free = [True, False, True]
+    line.default_values = [1., 100., .1]
+    for spectrum, params in [(line, [1., 100., .1]), (line.eval, [1., 100., .1]),
+                             (line.fit_eval, [1., .1])]:
+        result = rsp.fold_spectrum(spectrum, params, method='integral')
+        assert_allclose(result.counts, [.5, .5], rtol=1e-12)
+
+
+def test_integral_preserves_custom_fit_callback():
+    class ScaledPowerLaw(PowerLaw):
+        def fit_eval(self, params, x):
+            return 2 * super().fit_eval(params, x)
+
+    matrix = ResponseMatrix(np.eye(2), [50., 100.], [100., 200.], [1., 2.], [2., 3.])
+    model = ScaledPowerLaw()
+    rates = matrix.fold_spectrum(model.fit_eval, [1., 0.], method='integral')
+    assert_allclose(rates, [100., 200.])
 
 
 def test_assemble_histpy_files_and_recover_after_axis_error(tmp_path):

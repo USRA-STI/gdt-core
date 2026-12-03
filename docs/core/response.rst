@@ -488,8 +488,12 @@ and GDT ResponseMatrix store effective areas only.
 ``method='centroid'`` multiplies the spectrum at the geometric photon-bin
 center by the bin width. This is the default for existing GDT single-response
 calls. ``method='integral'`` integrates the photon flux across each bin using
-the GDT spectral integration convention. The latter is the default for all-sky
-tables and matches the bin-integrated interpretation of the archived catalogs.
+the model's ``integrate()`` method. GDT's power law, Band, Comptonized and
+Gaussian line models provide analytic bin integrals. A model instance and its
+bound ``eval`` or ``fit_eval`` method use the same integral. A plain callable
+uses trapezoidal integration on a logarithmic grid. Bin integration is the
+default for all-sky tables and matches the bin-integrated interpretation of
+the archived catalogs.
 Both methods multiply per-bin photon flux by the detector matrix. The choice
 matters for broad incident bins and steep spectra. For localization with the
 folded table, see :doc:`localization`.
