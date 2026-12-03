@@ -494,6 +494,13 @@ bound ``eval`` or ``fit_eval`` method use the same integral. A plain callable
 uses trapezoidal integration on a logarithmic grid. Bin integration is the
 default for all-sky tables and matches the bin-integrated interpretation of
 the archived catalogs.
+
+A ``Mono`` spectrum describes a delta line with an exact bin integral.
+Both folding methods place the full flux in the incident bin containing
+the line energy (lower edge included, upper edge excluded). For a sum of
+a line and a continuum, the chosen folding method still applies to the
+continuum. See :doc:`spectra/functions` for a line-plus-continuum example.
+
 Both methods multiply per-bin photon flux by the detector matrix. The choice
 matters for broad incident bins and steep spectra. For localization with the
 folded table, see :doc:`localization`.

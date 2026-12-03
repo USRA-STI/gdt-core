@@ -10,7 +10,7 @@ import pytest
 from gdt.core.coords import SpacecraftFrame
 from gdt.core.data_primitives import ResponseMatrix
 from gdt.core.response import InstrumentResponse, Rsp
-from gdt.core.spectra.functions import GaussLine, PowerLaw
+from gdt.core.spectra.functions import GaussLine, Mono, PowerLaw
 
 
 def create_catalog(path, scheme):
@@ -91,6 +91,24 @@ def test_line_integral_through_rsp_with_bound_evaluators():
                              (line.fit_eval, [1., .1])]:
         result = rsp.fold_spectrum(spectrum, params, method='integral')
         assert_allclose(result.counts, [.5, .5], rtol=1e-12)
+
+
+def test_mono_fold_through_drm_rsp_and_catalog(tmp_path):
+    path = tmp_path / 'catalog.h5'
+    create_catalog(path, None)
+    line = Mono()
+    line.default_values = [1., 4.]  # second incident bin starts at 4 keV
+    with InstrumentResponse.open(path) as catalog:
+        drm = catalog.get_drm('east', pix=1)
+        expected = 3 * drm.matrix[1]
+        rsp = Rsp.from_data(drm)
+        for model, params in [(line, [3.]), (line.eval, [3., 4.]), (line.fit_eval, [3.])]:
+            for method in ['centroid', 'integral']:
+                assert_allclose(drm.fold_spectrum(model, params, method=method), expected)
+                assert_allclose(rsp.fold_spectrum(model, params, exposure=2, method=method).counts,
+                                2 * expected)
+                table = catalog.fold_spectrum(model, params, method=method)
+                assert_allclose(table.rates['east'][1], expected)
 
 
 def test_integral_preserves_custom_fit_callback():

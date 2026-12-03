@@ -3,7 +3,7 @@
 import numpy as np
 from scipy.integrate import trapezoid
 
-from ..spectra.functions import Function
+from ..spectra.functions import Function, Mono, SuperFunction
 
 
 def photon_flux(function, params, lower, upper, method):
@@ -14,9 +14,7 @@ def photon_flux(function, params, lower, upper, method):
         evaluate = function.eval if len(params) == function.nparams else function.fit_eval
     else:
         evaluate = function
-    if method == 'centroid':
-        return evaluate(params, np.sqrt(lower * upper)) * (upper - lower)
-    if method != 'integral':
+    if method not in ('centroid', 'integral'):
         raise ValueError("method must be 'centroid' or 'integral'")
     # Rsp and the fitters also take bound model.eval and model.fit_eval
     # callbacks. Use the same bin integral for those public entry points.
@@ -26,6 +24,13 @@ def photon_flux(function, params, lower, upper, method):
             function = model
         elif getattr(function, '__func__', None) is Function.fit_eval and len(params) == sum(model.free):
             function = model
+    if isinstance(function, SuperFunction) and function._line_terms is not None:
+        return sum(photon_flux(term, values, lower, upper, method)
+                   for term, values in function._line_terms_with_params(params))
+    # A delta line is a distribution. Its bin weights are exact even for
+    # callers using the default centroid rule, including spectral fitters.
+    if method == 'centroid' and not isinstance(function, Mono):
+        return evaluate(params, np.sqrt(lower * upper)) * (upper - lower)
     if hasattr(function, 'integrate'):
         return np.asarray([function.integrate(params, (lo, hi))
                            for lo, hi in zip(lower, upper)])

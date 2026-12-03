@@ -36,7 +36,7 @@ from scipy.special import erf, erfc, exp1, exprel, gamma, gammainc, gammaincc, l
 __all__ = ['Band', 'BandOld', 'BlackBody', 'BrokenPowerLaw', 'Comptonized',
            'DoubleBrokenPowerLaw', 'GaussLine', 'GaussLineMult',
            'GaussianLog', 'GaussianLogVaryingFWHM', 'HighEnergyCutoff',
-           'LogNormal', 'LorentzLineMult', 'LowEnergyCutoff', 'OTTB', 'OTTS',
+           'LogNormal', 'LorentzLineMult', 'LowEnergyCutoff', 'Mono', 'OTTB', 'OTTS',
            'PowerLaw', 'PowerLawMult', 'SmoothlyBrokenPowerLaw',
            'SunyaevTitarchuk', 'TanakaPulsar', 'YangSoongPulsar', 'Function',
            'SuperFunction']
@@ -305,16 +305,23 @@ class Function(ABC):
                                     two functions
         """
         obj = SuperFunction()
+        if any(isinstance(f, Mono) or getattr(f, '_line_terms', None)
+               for f in (func1, func2)):
+            if operator is np.prod:
+                raise ValueError('Products containing a Mono delta line are unsupported')
+            # Integrate sums term by term so that a sampled continuum and
+            # a distribution can share a response without sampling the line.
+            obj._line_terms = (func1, func2)
         obj._num_components = func1._num_components + func2._num_components
         obj.nparams = func1.nparams + func2.nparams
 
         # func1 could be a SuperFunction or just a simple Function        
         if isinstance(func1, SuperFunction):
-            obj._operator = func1._operator
-            obj._sub_names = func1._sub_names
-            obj._sub_param_list = func1._sub_param_list
-            obj._sub_nparams = func1._sub_nparams
-            obj._sub_functions = func1._sub_functions
+            obj._operator = func1._operator.copy()
+            obj._sub_names = func1._sub_names.copy()
+            obj._sub_param_list = func1._sub_param_list.copy()
+            obj._sub_nparams = func1._sub_nparams.copy()
+            obj._sub_functions = func1._sub_functions.copy()
             obj._operator.append(operator)
             obj._sub_names.append(func2.name)
             obj._sub_param_list.append(func2.param_list)
@@ -383,6 +390,7 @@ class SuperFunction(Function):
     """Abstract class for a sum or product of functions.
     """
     nparams = 0
+    _line_terms = None
 
     def __init__(self):
         super().__init__()
@@ -391,6 +399,22 @@ class SuperFunction(Function):
         self._sub_param_list = []
         self._sub_functions = []
         self._operator = []
+
+    def _line_terms_with_params(self, params):
+        """Split a parameter vector between the operands of a sum with a line."""
+        if len(params) != self.nparams:
+            if len(params) != sum(self.free):
+                raise ValueError('Incorrect number of parameters')
+            params = self._with_fixed_params(params)
+        left, right = self._line_terms
+        return ((left, params[:left.nparams]), (right, params[left.nparams:]))
+
+    def integrate(self, params, erange, num_points=1000, log=True, energy=False):
+        """Integrate a composite spectrum, adding delta-line fluxes exactly."""
+        if self._line_terms is None:
+            return super().integrate(params, erange, num_points, log, energy)
+        return sum(model.integrate(values, erange, num_points, log, energy)
+                   for model, values in self._line_terms_with_params(params))
 
     def eval(self, params, x, components=False):
         """Evaluate the function. Can return the evaluation of the overall 
@@ -1240,6 +1264,54 @@ class OTTS(Function):
         return fxn
 
 
+def _line_moment(amplitude, center, lo, hi, order):
+    """Exact moment of a delta line in the half-open bin [lo, hi)."""
+    return amplitude * center**order if lo <= center < hi else 0.0
+
+
+class Mono(_AnalyticIntegral):
+    r"""Monoenergetic photon line :math:`F(E) = A\,\delta(E - E_{line})`.
+
+    The parameters are the integrated photon flux (ph cm⁻² s⁻¹) and line
+    energy (keV). The energy is fixed by default. Set its value through
+    ``default_values`` when fitting the flux with free parameters.
+
+    A delta line has no finite pointwise photon density. Use ``integrate``
+    on an energy range or fold the model with a response. Both folding
+    methods assign its full flux to the incident bin containing the line,
+    including the lower edge and excluding the upper edge.
+    """
+    nparams = 2
+    param_list = [('A', 'ph/s/cm^2', 'Integrated line flux'),
+                  ('Eline', 'keV', 'Line energy')]
+    default_values = [0.01, 100.0]
+    min_values = [0.0, np.finfo(float).tiny]
+    free = [True, False]
+
+    def __init__(self):
+        super().__init__()
+        # Each fixed-energy line must keep its own fit settings when several
+        # lines are used together.
+        self.default_values = self.default_values.copy()
+        self.free = self.free.copy()
+        self.min_values = self.min_values.copy()
+
+    def eval(self, params, x):
+        """A delta line must be integrated over an energy interval."""
+        raise ValueError('Mono has no pointwise photon density. Use integrate() '
+                         'with energy bounds or fold_spectrum() with a response.')
+
+    _analytic_eval = eval
+
+    def _integral(self, params, lo, hi, order):
+        amplitude, center = params
+        if not np.isfinite(center) or center <= 0:
+            raise ValueError('Mono line energy must be finite and positive')
+        if not np.isfinite(amplitude) or amplitude < 0:
+            raise ValueError('Mono photon flux must be finite and nonnegative')
+        return _line_moment(amplitude, center, lo, hi, order)
+
+
 class GaussLine(_AnalyticIntegral):
     r"""A Gaussian Line:
         
@@ -1287,7 +1359,7 @@ class GaussLine(_AnalyticIntegral):
     def _integral(self, params, lo, hi, order):
         amplitude, center, width = params
         if width == 0:
-            return amplitude * center**order if lo <= center < hi else 0.0
+            return _line_moment(amplitude, center, lo, hi, order)
         if width < 0:
             raise ValueError('Gaussian line FWHM must be nonnegative')
         sigma = width / 2.35482

@@ -5,7 +5,7 @@ from numpy.testing import assert_allclose
 from scipy.integrate import quad
 
 from gdt.core.data_primitives import ResponseMatrix
-from gdt.core.spectra.functions import Band, Comptonized, Function, GaussLine, PowerLaw
+from gdt.core.spectra.functions import Band, Comptonized, Function, GaussLine, Mono, PowerLaw
 
 
 @pytest.mark.parametrize("model, params, bounds", [
@@ -123,3 +123,82 @@ def test_integrable_infinite_limits():
     line = GaussLine()
     assert_allclose(line.integrate([3., 50., 1.], (-np.inf, np.inf), energy=True),
                     150 * 1.602e-9)
+
+@pytest.mark.parametrize("line_energy,expected", [
+    (9.99, [0, 0]), (10, [3, 0]), (12.5, [3, 0]),
+    (20, [0, 3]), (30, [0, 0]), (30.01, [0, 0]),
+])
+def test_mono_line_moments_and_edges(line_energy, expected):
+    line = Mono()
+    line.default_values = [1., line_energy]
+    for bounds, photons in zip([(10., 20.), (20., 30.)], expected):
+        assert line.integrate([3], bounds) == photons
+        energy_flux = line.integrate([3, line_energy], bounds, energy=True)
+        assert energy_flux == photons * line_energy * 1.602e-9
+        assert line.integrate([3], bounds[::-1]) == -photons
+    assert line.integrate([3], (line_energy, line_energy)) == 0
+
+
+def test_independent_line_energies_in_same_fit():
+    first, second = Mono(), Mono()
+    first.default_values[1] = 30
+    second.default_values[1] = 90
+    model = first + second
+    assert model.integrate([4, 7], (20, 70)) == 4
+    assert model.integrate([4, 7], (70, 100)) == 7
+
+
+def test_mono_pointwise_and_invalid_parameters():
+    line = Mono()
+    for callback, params in [(line.eval, [2., 50.]), (line.fit_eval, [2.])]:
+        with pytest.raises(ValueError, match='no pointwise photon density'):
+            callback(params, np.array([10., 50., 100.]))
+    for params in [[-1, 100], [np.nan, 100], [1, 0], [1, np.inf]]:
+        with pytest.raises(ValueError, match='must be finite'):
+            line.integrate(params, (10., 100.))
+    assert line.integrate([0., 50.], (10., 100.)) == 0
+
+
+def test_additive_mono_integral_and_folding():
+    edges = np.array([1., 4., 16.])
+    drm = ResponseMatrix(np.eye(2), edges[:-1], edges[1:], [1, 2], [2, 3])
+    continuum = PowerLaw()
+    continuum.default_values = [1., -1., 1.]
+    line = Mono()
+    line.default_values = [3., 4.]
+    model = continuum + line
+    params = [1., -1., 3.]  # fixed pivot and line energy
+    assert_allclose(model.integrate(params, (1, 16)), np.log(16) + 3)
+    assert_allclose(model.integrate(params, (1, 16), energy=True), (15 + 3*4) * 1.602e-9)
+
+    for method, weight in [('integral', np.log(4)), ('centroid', 1.5)]:
+        assert_allclose(drm.fold_spectrum(model.fit_eval, params, method=method),
+                        [weight, weight + 3])
+        # Combining a previous sum must leave its parameters and flux intact.
+        two_lines = model + line
+        assert_allclose(drm.fold_spectrum(two_lines, params + [2.], method=method),
+                        [weight, weight + 5])
+        assert_allclose(drm.fold_spectrum(model, params, method=method),
+                        [weight, weight + 3])
+    with pytest.raises(ValueError, match='Products containing a Mono'):
+        model * PowerLaw()
+
+
+def test_fit_integrated_line_flux_at_fixed_energy():
+    from gdt.core.background.primitives import BackgroundSpectrum
+    from gdt.core.data_primitives import EnergyBins, Gti
+    from gdt.core.pha import Pha
+    from gdt.core.response import Rsp
+    from gdt.core.spectra.fitting import SpectralFitterChisq
+
+    lo, hi = [50., 100.], [100., 200.]
+    drm = ResponseMatrix(10 * np.eye(2), lo, hi, lo, hi)
+    # A source of 3 ph/cm²/s gives 30 excess counts through a 10 cm² DRM
+    # and 1 s exposure. The background contributes two counts per channel.
+    counts = EnergyBins([2, 32], lo, hi, 1.)
+    pha = Pha.from_data(counts, gti=Gti.from_list([(0., 1.)]))
+    background = BackgroundSpectrum([2, 2], [1, 1], lo, hi, 1.)
+    fitter = SpectralFitterChisq([pha], [background], [Rsp.from_data(drm)])
+    fitter.fit(Mono())  # default fixed energy is the shared 100 keV edge
+    assert fitter.success
+    assert_allclose(fitter.parameters, [3.], atol=1e-5)

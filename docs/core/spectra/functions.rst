@@ -132,7 +132,7 @@ integral includes its logarithmic limit. Band splits bins that cross its join.
 The cutoff models use incomplete gamma integrals for their physical Epeak
 parameters. Comptonized also preserves its historical zero at index −2 and
 uses numerical integration for the rising exponential at indices below −2.
-The general Function and composite spectra use sampled integration. The
+The general Function and composites of ordinary pointwise spectra use sampled integration. The
 ``num_points`` and ``log`` settings control that sampled grid.
 
 For GaussLine, the amplitude is the integrated photon flux and the width
@@ -142,6 +142,48 @@ channels. For exactly zero FWHM, a line contributes its full flux to the
 half-open photon bin containing the centroid (lower edge included).
 The integral folding method on a GDT response uses these model integrals
 before applying the response matrix.
+
+Monoenergetic sources
+---------------------
+
+``Mono`` describes photons at a single energy. Supply integrated photon flux
+in ph cm⁻² s⁻¹ first and line energy in keV second. The full flux falls in
+the incident-energy bin whose lower edge is at or below the line and whose
+upper edge is above it. The energy flux equals the photon flux times the
+line energy, converted to erg. For a 120 keV line:
+
+    >>> from gdt.core.spectra.functions import Mono
+    >>> line = Mono()
+    >>> params = [7.0, 120.0]
+    >>> [float(line.integrate(params, bounds)) for bounds in [(60, 120), (120, 240)]]
+    [0.0, 7.0]
+    >>> float(line.integrate(params, (120, 240), energy=True))
+    1.34568e-06
+
+A delta distribution has no pointwise photon density. Use energy bins for
+integration or response folding. A response always folds ``Mono`` by placing
+its photons into the incident bin, including when a spectral fitter uses the
+centroid default. Energy is fixed during fitting by default because changes
+within one incident bin give the same folded counts. To fit the flux of a
+120 keV line, set ``line.default_values = [7.0, 120.0]`` and pass the model
+to the fitter. The single free parameter is the flux.
+
+For a continuum plus one or more lines, add the models and fold the sum.
+The continuum retains its requested integration method. For example, a
+flat continuum of 0.1 ph cm⁻² s⁻¹ keV⁻¹ and the same line, seen through
+an identity matrix with 1 cm² of effective area in each incident bin, give:
+
+    >>> import numpy as np
+    >>> from gdt.core.data_primitives import ResponseMatrix
+    >>> from gdt.core.spectra.functions import PowerLaw
+    >>> drm = ResponseMatrix(np.eye(2), [60, 120], [120, 240], [60, 120], [120, 240])
+    >>> source = PowerLaw() + line
+    >>> drm.fold_spectrum(source, [0.1, 0.0, 100.0, 7.0, 120.0]).tolist()
+    [6.0, 19.0]
+
+Products involving a delta line are unsupported. Plotting and sampling
+methods that request a pointwise photon spectrum also require a model with
+a finite width, such as ``GaussLine``.
 
 .. _spectra-functions-superfunction:
 
