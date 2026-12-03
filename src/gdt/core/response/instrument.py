@@ -9,7 +9,7 @@ import h5py
 import healpy as hp
 import numpy as np
 
-from ..data_primitives import ResponseMatrix
+from ..data_primitives import Ebounds, ResponseMatrix
 from ..data_primitives._folding import fold_matrix, photon_flux
 from ._sky import angles, ordering_name
 
@@ -104,6 +104,19 @@ class InstrumentResponse:
             (:class:`InstrumentResponse`): The open response catalog.
         """
         return cls(filename)
+
+    def ebounds(self, detector):
+        """Get the measured energy bounds for one detector without loading a matrix.
+
+        Args:
+            detector (str): Name in :attr:`detectors`.
+
+        Returns:
+            :class:`~gdt.core.data_primitives.Ebounds`: Measured channel bounds
+            in keV, in the same order as the columns of the detector matrix.
+        """
+        _, channel = self._edges[detector]
+        return Ebounds.from_bounds(channel[:-1], channel[1:])
 
     def energy_edges(self, detector):
         """Return one detector's incident-energy and measured-channel edges.

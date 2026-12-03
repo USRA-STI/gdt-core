@@ -1,5 +1,8 @@
-Far-field source localization
-=============================
+.. _core-localization:
+
+*************************************************************
+Far-field source localization (:mod:`~gdt.core.localization`)
+*************************************************************
 
 A local response table describes the rate expected in each detector and
 channel group at a fixed spectral shape and normalization. The common
@@ -16,6 +19,28 @@ spacecraft attitude. Two table types use different native sky grids.
   one spectral template. It uses the nearest tabulated direction on the
   sphere for each query, including across longitude zero. Selecting exact
   native coordinates retrieves the original samples.
+
+Building a table from rates
+---------------------------
+
+Use :meth:`~gdt.core.localization.HealpixLocalLocTable.from_data` for
+pre-folded rates in HEALPix order. The following one-channel example has one
+detector and 12 spacecraft directions (NSIDE 1). A source with the reference
+flux produces 12 counts/s in pixel 4.
+
+.. code-block:: python
+
+    import numpy as np
+    from gdt.core.localization import HealpixLocalLocTable
+
+    rates = np.full((12, 1), 2.0)
+    rates[4, 0] = 12.0
+    table = HealpixLocalLocTable.from_data({"det-A": rates}, ordering="ring")
+
+For arrays sampled on a custom grid, use
+:meth:`~gdt.core.localization.SkyGridLocalLocTable.from_data` and pass the
+spacecraft directions in array order. Both factories take counts/s grouped
+in measured channels. Their optional channel masks describe those groups.
 
 Reading pre-folded templates
 ----------------------------
@@ -65,11 +90,12 @@ detector. Supply counts and background in identical, disjoint channel groups.
 
 .. code-block:: python
 
-    from gdt.core.localization import localize, profile_likelihood
+    from gdt.core.localization import LocalizationResult, profile_likelihood
 
     # Use a mission frame from spacecraft data, for example frame = poshist.at(t).
-    result = localize(table, observed_counts, background_counts,
-                      frames=frame, exposures=live_seconds, nside=32)
+    result = LocalizationResult.from_table(
+        table, observed_counts, background_counts,
+        frames=frame, exposures=live_seconds, nside=32)
     position = result.best_position
     probability = result.probability  # GDT HealPixLocalization in ICRS/RING
     credible_area = result.credible_area(0.9)
@@ -91,6 +117,9 @@ probability, including when masking Earth-occulted pixels.
 includes the prior. The nominal two-coordinate likelihood-ratio confidence
 area uses a chi-squared threshold. Probability-map containment uses enclosed
 probability mass.
+
+The function :func:`~gdt.core.localization.localize` accepts the same inputs
+and returns the same :class:`~gdt.core.localization.LocalizationResult`.
 
 Fitting the source amplitude
 ----------------------------
@@ -130,11 +159,14 @@ minus-infinite log likelihood and undefined scale.
 Worked example
 --------------
 
-The :doc:`Fermi/GBM localization notebook <../examples/GBM_atmospheric_localization>`
-uses the same observed counts, interval, spectral template, and visible sky to
-compare direct templates with direct plus atmospheric templates. Its example
-helper implements the instrument-specific calibration and verifies the public
-data against checksums before use.
+This Fermi/GBM example uses the same observed counts, interval, spectral
+template and visible sky to compare direct templates with direct plus
+atmospheric templates.
+
+.. toctree::
+   :maxdepth: 1
+
+   ../examples/GBM_atmospheric_localization
 
 Reference/API
 -------------

@@ -20,14 +20,22 @@ def _observed(values):
 
 
 def profile_likelihood(expected, counts, background):
-    """Profile one common nonnegative source normalization per direction.
+    """Fit a common nonnegative source scale to all detector groups at each trial direction.
 
-    expected maps detectors to reference source counts (direction, group).
-    counts and background map the same detectors to observed and expected
-    background counts for those groups. Returns (log likelihood per direction,
-    background-only log likelihood, dimensionless scale per direction). A
-    direction with no source response has undefined scale (NaN) and the
-    background-only log likelihood.
+    Args:
+        expected (dict): Source counts at the reference normalization. Values have
+            shape (directions, groups) for each detector.
+        counts (dict): Observed counts by detector, with one value per channel group.
+        background (dict): Expected background counts in the same detector groups.
+
+    Returns:
+        tuple: Profiled log likelihood per direction, scalar background-only log
+            likelihood, and dimensionless fitted scale per direction. A flat response
+            has undefined scale (NaN).
+
+    Raises:
+        ValueError: Detector sets, group shapes or count values are invalid.
+        RuntimeError: The normalization fit fails to converge for an identifiable direction.
     """
     if not expected or set(expected) != set(counts) or set(expected) != set(background):
         raise ValueError('expected, observed and background detectors must agree')
@@ -78,10 +86,19 @@ def _icrs_pixels(nside, pixels):
 
 @dataclass
 class LocalizationResult:
-    """ICRS RING maps of the fitted amplitude, likelihood and sky probability.
+    """The result of profiling a source template on an ICRS HEALPix sky grid.
 
-    probability is the normalized profile likelihood times a directional prior.
-    Its credible regions differ from likelihood-ratio confidence regions.
+    Use :meth:`from_table` to fit detector counts. For a result constructed
+    directly, supply all map arrays in the same pixel order as the probability.
+
+    Args:
+        probability (:class:`~gdt.core.healpix.HealPixLocalization`): Normalized
+            sky probability including the prior, in ICRS RING order.
+        log_likelihood (numpy.ndarray): Profiled Poisson log likelihood per pixel.
+        null_log_likelihood (float): Log likelihood of the background-only model.
+        scale (numpy.ndarray): Dimensionless best-fit source scale per pixel.
+        reference_amplitude (astropy.units.Quantity): Reference flux or normalization
+            at which the source table was computed.
     """
     probability: HealPixLocalization
     log_likelihood: np.ndarray
@@ -89,30 +106,85 @@ class LocalizationResult:
     scale: np.ndarray
     reference_amplitude: u.Quantity
 
+    @classmethod
+    def from_table(cls, table, counts, background, *, frames, exposures, nside, prior=None):
+        """Fit a folded response table and create a localization on an ICRS RING grid.
+
+        Each pixel has one source scale shared by all its detector groups.
+        The probability map is the normalized product of profile likelihood and prior.
+
+        Args:
+            table (:class:`~gdt.core.localization.LocalLocTable`): Folded rates
+                for one spectral template.
+            counts (dict): Observed counts by detector, with one value per channel group.
+            background (dict): Expected background counts in the same detector groups.
+            frames (:class:`~gdt.core.coords.SpacecraftFrame` or sequence): Spacecraft attitude(s)
+                during the observation.
+            exposures (array-like, astropy.time.TimeDelta, or dict): Live time per attitude,
+                in seconds or time quantities. Use a single sequence for all detectors or
+                map each detector name to its own sequence.
+            nside (int): HEALPix resolution of the output ICRS RING map.
+            prior (array-like or :class:`~gdt.core.healpix.HealPixLocalization`, optional):
+                Nonnegative prior masses at the output pixel centers in RING order. Zero
+                excludes a pixel. The default is uniform over the sky.
+
+        Returns:
+            :class:`LocalizationResult`: Probability map, log likelihoods, source scale
+                and reference amplitude for the trial sky.
+
+        Raises:
+            ValueError: The sky grid or prior is invalid, or no allowed pixel has
+                finite likelihood.
+        """
+        if not isinstance(nside, (int, np.integer)) or not hp.isnsideok(nside):
+            raise ValueError('invalid HEALPix nside')
+        pixel = np.arange(hp.nside2npix(nside))
+        expected = table.expected_counts(_icrs_pixels(nside, pixel), frames=frames, exposures=exposures)
+        loglike, null, scale = profile_likelihood(expected, counts, background)
+        logmass = loglike.copy()
+        if prior is not None:
+            prior = np.asarray(prior.prob if isinstance(prior, HealPixLocalization) else prior, dtype=float)
+            if (prior.shape != pixel.shape or not np.all(np.isfinite(prior)) or np.any(prior < 0)
+                    or not np.any(prior > 0)):
+                raise ValueError('prior must contain nonnegative finite masses on the same RING grid')
+            with np.errstate(divide='ignore'):
+                logmass += np.log(prior)
+        if not np.any(np.isfinite(logmass)):
+            raise ValueError('no sky position has both finite likelihood and nonzero prior')
+        probability = HealPixLocalization.from_data(np.exp(logmass - logsumexp(logmass)))
+        return cls(probability, loglike, null, scale, table.amplitude)
+
     @property
     def amplitude(self):
-        """Fitted template normalization with the reference amplitude's units."""
+        """(astropy.units.Quantity): Fitted amplitude per pixel in the reference amplitude's units."""
         return self.scale * self.reference_amplitude
 
     @property
     def ts(self):
-        """Twice the log likelihood ratio to the background-only model."""
+        """(numpy.ndarray): Twice the log likelihood ratio to the background-only model per pixel."""
         if np.isneginf(self.null_log_likelihood):
             return np.where(np.isfinite(self.log_likelihood), np.inf, np.nan)
         return np.maximum(0., 2 * (self.log_likelihood - self.null_log_likelihood))
 
     @property
     def best_position(self):
-        """ICRS center of the most probable pixel, including the prior."""
+        """(astropy.coordinates.SkyCoord): ICRS center of the highest-probability pixel, including the prior."""
         return _icrs_pixels(self.probability.nside, np.argmax(self.probability.prob))
 
     @property
     def best_fit_position(self):
-        """ICRS center of the maximum-likelihood pixel."""
+        """(astropy.coordinates.SkyCoord): ICRS center of the maximum-likelihood pixel, before applying the prior."""
         return _icrs_pixels(self.probability.nside, np.argmax(self.log_likelihood))
 
     def credible_area(self, containment=0.9):
-        """Smallest number of whole pixels enclosing at least the requested mass."""
+        """Calculate the smallest whole-pixel area enclosing a given probability mass.
+
+        Args:
+            containment (float, optional): Enclosed probability in (0, 1]. Default is 0.9.
+
+        Returns:
+            astropy.units.Quantity: Area in square degrees, including the prior.
+        """
         if not 0 < containment <= 1:
             raise ValueError('containment must be in (0, 1]')
         probability = self.probability.prob
@@ -122,7 +194,15 @@ class LocalizationResult:
         return pixels * self.probability.pixel_area * u.deg**2
 
     def ts_area(self, containment=0.9):
-        """Area of the nominal two-coordinate likelihood-ratio confidence region."""
+        """Calculate the nominal two-coordinate likelihood-ratio confidence area.
+
+        Args:
+            containment (float, optional): Confidence level in (0, 1). Default is 0.9.
+
+        Returns:
+            astropy.units.Quantity: Area in square degrees within the chi-squared
+                threshold of the maximum log likelihood.
+        """
         if not 0 < containment < 1:
             raise ValueError('containment must be between zero and one')
         delta = 2 * (np.max(self.log_likelihood) - self.log_likelihood)
@@ -130,27 +210,26 @@ class LocalizationResult:
 
 
 def localize(table, counts, background, *, frames, exposures, nside, prior=None):
-    """Localize counts on an ICRS RING HEALPix grid.
+    """Fit a response table using :meth:`LocalizationResult.from_table`.
 
-    Project the table using observing frames and live exposures, then fit the
-    template normalization separately at each sky position. prior is an
-    optional array of probability masses or a HealPixLocalization on the same
-    ICRS grid. A zero prior masks a direction. The default is uniform on sky.
+    Args:
+        table (:class:`~gdt.core.localization.LocalLocTable`): Folded rates
+            for one spectral template.
+        counts (dict): Observed counts by detector, with one value per channel group.
+        background (dict): Expected background counts in the same detector groups.
+        frames (:class:`~gdt.core.coords.SpacecraftFrame` or sequence): Spacecraft attitude(s)
+            during the observation.
+        exposures (array-like, astropy.time.TimeDelta, or dict): Live time per attitude,
+            in seconds or time quantities. Use a single sequence for all detectors or
+            map each detector name to its own sequence.
+        nside (int): HEALPix resolution of the output ICRS RING map.
+        prior (array-like or :class:`~gdt.core.healpix.HealPixLocalization`, optional):
+            Nonnegative prior masses at the output pixel centers in RING order. Zero
+            excludes a pixel. The default is uniform over the sky.
+
+    Returns:
+        :class:`LocalizationResult`: Probability map, log likelihoods, source scale
+            and reference amplitude for the trial sky.
     """
-    if not isinstance(nside, (int, np.integer)) or not hp.isnsideok(nside):
-        raise ValueError('invalid HEALPix nside')
-    pixel = np.arange(hp.nside2npix(nside))
-    expected = table.expected_counts(_icrs_pixels(nside, pixel), frames=frames, exposures=exposures)
-    loglike, null, scale = profile_likelihood(expected, counts, background)
-    logmass = loglike.copy()
-    if prior is not None:
-        prior = np.asarray(prior.prob if isinstance(prior, HealPixLocalization) else prior, dtype=float)
-        if (prior.shape != pixel.shape or not np.all(np.isfinite(prior)) or np.any(prior < 0)
-                or not np.any(prior > 0)):
-            raise ValueError('prior must contain nonnegative finite masses on the same RING grid')
-        with np.errstate(divide='ignore'):
-            logmass += np.log(prior)
-    if not np.any(np.isfinite(logmass)):
-        raise ValueError('no sky position has both finite likelihood and nonzero prior')
-    probability = HealPixLocalization.from_data(np.exp(logmass - logsumexp(logmass)))
-    return LocalizationResult(probability, loglike, null, scale, table.amplitude)
+    return LocalizationResult.from_table(table, counts, background, frames=frames,
+                                         exposures=exposures, nside=nside, prior=prior)

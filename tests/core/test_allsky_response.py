@@ -44,6 +44,8 @@ def test_catalog_axes_pixel_and_interpolation(tmp_path, scheme, nested):
         energy, chan = catalog.energy_edges('east')
         assert_allclose(energy.to_value(u.keV), [1, 4, 16])
         assert_allclose(chan.to_value(u.keV), [10, 20, 30])
+        for det in catalog.detectors:
+            assert catalog.ebounds(det).as_list() == catalog.get_drm(det, pix=0).ebounds.as_list()
         assert_allclose(catalog.effective_area('east', 4*u.keV, coords=direction, channel=0).value,
                         blended[:, 0].mean())
         with pytest.raises(ValueError):

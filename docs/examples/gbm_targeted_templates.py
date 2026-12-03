@@ -134,5 +134,7 @@ def response_tables(archive, directions, azimuth, zenith):
     direct, low, high = (tables[name] for name in names)
     combined = {det: direct.rates[det] + (1 - weight) * low.rates[det] + weight * high.rates[det]
                 for det in DETECTORS}
-    return direct, SkyGridLocalLocTable(directions, combined, template_name=TEMPLATE_NAME,
-                                        amplitude=REFERENCE_FLUX, channel_masks=channel_masks)
+    total = SkyGridLocalLocTable.from_data(
+        directions, combined, template_name=TEMPLATE_NAME,
+        amplitude=REFERENCE_FLUX, channel_masks=channel_masks)
+    return direct, total

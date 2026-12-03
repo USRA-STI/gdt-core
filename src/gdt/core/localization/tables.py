@@ -35,10 +35,15 @@ def _seconds(exposures):
 
 
 class LocalLocTable(ABC):
-    """Expected detector/group rates in spacecraft axes for one spectral template.
+    """Base class for spacecraft-frame rates folded through one spectral template.
 
-    The reference amplitude is metadata defining the incident source used to
-    calculate these rates. A fitted scale of one reproduces this template.
+    Attributes:
+        rates (dict): Arrays of counts/s at the reference amplitude, keyed by
+            detector. Each array has shape (directions, channel groups).
+        channel_masks (dict): Boolean arrays of shape (groups, channels) keyed by detector.
+        detectors (tuple): Detector names in table order.
+        template_name (str or None): Spectral template identifier.
+        amplitude (astropy.units.Quantity): Reference flux or dimensionless normalization.
     """
 
     def __init__(self, rates, *, channel_masks, template_name, amplitude):
@@ -82,15 +87,36 @@ class LocalLocTable(ABC):
 
     @abstractmethod
     def get_rates(self, coords):
-        """Return detector rates at spacecraft directions, with groups on the last axis."""
+        """Evaluate the spectral template at spacecraft directions.
+
+        Args:
+            coords (astropy.coordinates.SkyCoord): Far-field direction(s) in a GDT spacecraft frame.
+
+        Returns:
+            dict: Count rates in counts/s by detector. The output shape is the
+                coordinate shape followed by the channel-group axis.
+        """
 
     def expected_counts(self, directions, *, frames, exposures):
-        """Rotate sky positions into each attitude and sum rate times live exposure.
+        """Project sky positions through the observing attitudes and sum the exposed rates.
 
-        directions is a scalar or one-dimensional SkyCoord. frames may be a
-        single spacecraft frame or a sequence. exposures are seconds, time
-        quantities or TimeDelta with one value per frame, optionally keyed by
-        detector to account for different livetimes.
+        Args:
+            directions (astropy.coordinates.SkyCoord): A scalar or one-dimensional
+                array of far-field sky positions.
+            frames (:class:`~gdt.core.coords.SpacecraftFrame` or sequence): Spacecraft attitude(s)
+                during the observation.
+            exposures (array-like, astropy.time.TimeDelta, or dict): Live time per attitude,
+                in seconds or time quantities. Use a single sequence for all detectors or
+                map each detector name to its own sequence.
+
+        Returns:
+            dict: Expected source counts at the reference amplitude, keyed by detector.
+                Each array has shape (directions, groups), including a leading dimension
+                of one for a scalar sky position.
+
+        Raises:
+            ValueError: Coordinates have physical distances, or live times do not
+                match the attitudes and detectors.
         """
         directions = SkyCoord(directions)
         if directions.ndim > 1 or directions.spherical.distance.unit != u.one:
@@ -121,7 +147,24 @@ class LocalLocTable(ABC):
 
 
 class HealpixLocalLocTable(LocalLocTable):
-    """Folded response rates on RING/NESTED pixels, bilinearly interpolated."""
+    """Folded count rates on a spacecraft-frame HEALPix grid.
+
+    Args:
+        rates (dict): Rates in counts/s by detector. Each array has shape
+            (pixels, groups), with the same HEALPix grid for all detectors.
+        ordering (str, optional): HEALPix order, 'ring' (default) or 'nested'.
+        channel_masks (dict, optional): Boolean arrays of shape (groups, channels)
+            describing the supplied channel groups. Groups must be disjoint.
+            The default assigns one channel to each group.
+        template_name (str, optional): Spectral template identifier.
+        amplitude (float or astropy.units.Quantity, optional): Reference flux or
+            dimensionless normalization of the rates. Default is 1.
+
+    Attributes:
+        nside (int): HEALPix resolution parameter.
+        npix (int): Number of pixels.
+        ordering (str): Pixel order, 'ring' or 'nested'.
+    """
 
     def __init__(self, rates, *, ordering='ring', channel_masks=None, template_name=None, amplitude=1):
         super().__init__(rates, channel_masks=channel_masks, template_name=template_name,
@@ -134,7 +177,40 @@ class HealpixLocalLocTable(LocalLocTable):
         if any(rates.shape[0] != self.npix for rates in self.rates.values()):
             raise ValueError('detectors have different sky grids')
 
+    @classmethod
+    def from_data(cls, rates, *, ordering='ring', channel_masks=None,
+                  template_name=None, amplitude=1):
+        """Create a HEALPix table from rates already folded with a spectrum.
+
+        Args:
+            rates (dict): Rates in counts/s by detector. Each array has shape
+                (pixels, groups), with the same HEALPix grid for all detectors.
+            ordering (str, optional): HEALPix order, 'ring' (default) or 'nested'.
+            channel_masks (dict, optional): Boolean arrays of shape (groups, channels)
+                describing the supplied channel groups. Groups must be disjoint.
+                The default assigns one channel to each group.
+            template_name (str, optional): Spectral template identifier.
+            amplitude (float or astropy.units.Quantity, optional): Reference flux or
+                dimensionless normalization of the rates. Default is 1.
+
+        Returns:
+            :class:`HealpixLocalLocTable`: The spacecraft-frame rate table.
+        """
+        return cls(rates, ordering=ordering, channel_masks=channel_masks,
+                   template_name=template_name, amplitude=amplitude)
+
     def get_rates(self, coords, *, interp=True):
+        """Evaluate rates on the HEALPix grid.
+
+        Args:
+            coords (astropy.coordinates.SkyCoord): Far-field direction(s) in a GDT spacecraft frame.
+            interp (bool, optional): Interpolate using four neighboring pixels (default).
+                False selects the containing pixel.
+
+        Returns:
+            dict: Count rates in counts/s by detector. The output shape is the
+                coordinate shape followed by the channel-group axis.
+        """
         theta, phi = angles(coords)
         nest = self.ordering == 'nested'
         if not interp:
@@ -146,7 +222,19 @@ class HealpixLocalLocTable(LocalLocTable):
 
     @classmethod
     def open(cls, filename, *, name='LocalLocTable', template_name=None, amplitude=None):
-        """Read a bc-tools LocalLocTable HDF5 group. Supply missing template metadata."""
+        """Read a folded HEALPix rate table from an HDF5 file.
+
+        Args:
+            filename (str or pathlib.Path): Path to the table file.
+            name (str, optional): HDF5 group name. Default is 'LocalLocTable'.
+            template_name (str, optional): Override the stored spectral identifier.
+                Older files may omit the identifier.
+            amplitude (float or astropy.units.Quantity, optional): Override the stored
+                reference flux or normalization. Older files default to 1.
+
+        Returns:
+            :class:`HealpixLocalLocTable`: The table loaded into memory.
+        """
         with h5py.File(filename, 'r') as stream:
             group = stream[name]
             rates = {det: sub['rates'][...] for det, sub in group.items()}
@@ -155,14 +243,23 @@ class HealpixLocalLocTable(LocalLocTable):
                 template_name = group.attrs.get('template_name')
             if amplitude is None:
                 amplitude = group.attrs.get('amplitude', 1.) * u.Unit(group.attrs.get('amplitude_unit', ''))
-            table = cls(rates, ordering=group.attrs.get('scheme', 'ring'), channel_masks=masks,
-                        template_name=template_name, amplitude=amplitude)
+            table = cls.from_data(rates, ordering=group.attrs.get('scheme', 'ring'),
+                                  channel_masks=masks, template_name=template_name,
+                                  amplitude=amplitude)
             if table.nside != group.attrs['nside']:
                 raise ValueError('nside does not match the stored rates')
             return table
 
     def write(self, filename, *, name='LocalLocTable'):
-        """Append a new group using the bc-tools layout, including template metadata."""
+        """Write rates, channel masks and template metadata to an HDF5 group.
+
+        Args:
+            filename (str or pathlib.Path): File to create or append to.
+            name (str, optional): Name of the new group. Default is 'LocalLocTable'.
+
+        Raises:
+            ValueError: The requested HDF5 group already exists.
+        """
         with h5py.File(filename, 'a') as stream:
             group = stream.create_group(name)
             try:
@@ -180,10 +277,18 @@ class HealpixLocalLocTable(LocalLocTable):
 
 
 class SkyGridLocalLocTable(LocalLocTable):
-    """Folded rates at explicitly ordered spacecraft directions.
+    """Folded rates tabulated at explicitly ordered spacecraft directions.
 
-    Queries select the nearest tabulated direction by angular separation on
-    the sphere. Native samples retain their original order and rate values.
+    Args:
+        directions (astropy.coordinates.SkyCoord): One-dimensional array of native
+            spacecraft directions in the same order as the rows of the rate arrays.
+        rates (dict): Detector names mapped to (directions, groups) arrays in counts/s.
+        template_name (str): Identifier of the folded spectral template.
+        amplitude (float or astropy.units.Quantity): Reference flux or
+            dimensionless normalization of the rates.
+        channel_masks (dict, optional): Boolean arrays of shape (groups, channels)
+            describing the supplied channel groups. Groups must be disjoint.
+            The default assigns one channel to each group.
     """
 
     def __init__(self, directions, rates, *, template_name, amplitude, channel_masks=None):
@@ -200,7 +305,37 @@ class SkyGridLocalLocTable(LocalLocTable):
         unit = SkyCoord(coords).represent_as(UnitSphericalRepresentation)
         return np.moveaxis(unit.to_cartesian().xyz.value, 0, -1)
 
+    @classmethod
+    def from_data(cls, directions, rates, *, template_name, amplitude, channel_masks=None):
+        """Create a table from pre-folded rates on an explicitly ordered sky grid.
+
+        Args:
+            directions (astropy.coordinates.SkyCoord): One-dimensional array of native
+                spacecraft directions in the same order as the rows of the rate arrays.
+            rates (dict): Detector names mapped to (directions, groups) arrays in counts/s.
+            template_name (str): Identifier of the folded spectral template.
+            amplitude (float or astropy.units.Quantity): Reference flux or
+                dimensionless normalization of the rates.
+            channel_masks (dict, optional): Boolean arrays of shape (groups, channels)
+                describing the supplied channel groups. Groups must be disjoint.
+                The default assigns one channel to each group.
+
+        Returns:
+            :class:`SkyGridLocalLocTable`: The spacecraft-frame rate table.
+        """
+        return cls(directions, rates, template_name=template_name,
+                   amplitude=amplitude, channel_masks=channel_masks)
+
     def get_rates(self, coords):
+        """Look up the nearest tabulated direction by angular separation.
+
+        Args:
+            coords (astropy.coordinates.SkyCoord): Far-field direction(s) in a GDT spacecraft frame.
+
+        Returns:
+            dict: Count rates in counts/s by detector. The output shape is the
+                coordinate shape followed by the channel-group axis.
+        """
         angles(coords)
         _, indices = self._tree.query(self._unit_vectors(coords))
         return {det: values[indices] for det, values in self.rates.items()}
@@ -210,15 +345,23 @@ class SkyGridLocalLocTable(LocalLocTable):
                  channel_masks=None):
         """Read targeted-search arrays ordered (template, direction, channel, detector).
 
-        files maps group names to .npy paths. detector_map maps each detector
-        name to its (file group, detector index). The caller provides ordered
-        native positions, template identity and reference amplitude because
-        the arrays do not encode them. Values are counts/s at the supplied
-        reference flux. For a response quoted as counts per unit incident
-        fluence, supply the rates that the matching flux produces in one
-        second. Convert a burst fluence to mean flux using wall duration
-        before applying livetime. Optional channel masks group the
-        recorded channels for each detector.
+        Args:
+            files (dict): File group names mapped to NumPy file paths. Values in each
+                file are count rates at the template reference flux.
+            detector_map (dict): Detector names mapped to (file group, detector index)
+                pairs. Detector indices are zero-based within each file.
+            directions (astropy.coordinates.SkyCoord): One-dimensional array of native
+                spacecraft directions in the same order as the rows of the rate arrays.
+            template_index (int): Zero-based index along the template axis.
+            template_name (str): Identifier of the folded spectral template.
+            amplitude (float or astropy.units.Quantity): Reference flux or
+                dimensionless normalization of the rates.
+            channel_masks (dict, optional): Disjoint boolean (groups, channels) masks
+                used to sum recorded channels for each selected detector. The default
+                retains each native channel.
+
+        Returns:
+            :class:`SkyGridLocalLocTable`: Rates for the selected template.
         """
         if channel_masks is not None and set(channel_masks) != set(detector_map):
             raise ValueError('supply channel masks for each selected detector')
@@ -235,4 +378,5 @@ class SkyGridLocalLocTable(LocalLocTable):
             mask = None if channel_masks is None else channel_masks[detector]
             masks[detector] = channel_groups(mask, arr.shape[1])
             rates[detector] = arr.copy() if mask is None else arr @ masks[detector].T
-        return cls(directions, rates, template_name=template_name, amplitude=amplitude, channel_masks=masks)
+        return cls.from_data(directions, rates, template_name=template_name,
+                             amplitude=amplitude, channel_masks=masks)

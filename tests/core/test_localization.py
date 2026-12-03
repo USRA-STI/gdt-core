@@ -10,8 +10,8 @@ from scipy.optimize import minimize_scalar
 from scipy.stats import poisson
 
 from gdt.core.coords import Quaternion, SpacecraftFrame
-from gdt.core.localization import (HealpixLocalLocTable, SkyGridLocalLocTable,
-                                   localize, profile_likelihood)
+from gdt.core.localization import (HealpixLocalLocTable, LocalizationResult,
+                                   SkyGridLocalLocTable, localize, profile_likelihood)
 
 
 def attitude(angle=0.):
@@ -121,7 +121,7 @@ def test_healpix_injection_and_prior():
     theta, phi = hp.pix2ang(nside, pix)
     xyz = np.asarray(hp.ang2vec(theta, phi))
     rates = {'A': 2 + xyz, 'B': 2 - xyz}
-    table = HealpixLocalLocTable(rates, template_name='test', amplitude=5)
+    table = HealpixLocalLocTable.from_data(rates, template_name='test', amplitude=5)
     exposure = 2.5 * u.s
     index = 11
     bkg = {det: np.full(3, 4.) for det in rates}
@@ -135,8 +135,8 @@ def test_healpix_injection_and_prior():
     assert result.ts_area().to_value(u.deg**2) >= result.probability.pixel_area
     prior = np.zeros(n)
     prior[7] = 1.
-    masked = localize(table, counts, bkg, frames=attitude(), exposures=exposure, nside=nside,
-                      prior=prior)
+    masked = LocalizationResult.from_table(table, counts, bkg, frames=attitude(),
+                                           exposures=exposure, nside=nside, prior=prior)
     assert np.argmax(masked.probability.prob) == 7
     assert masked.credible_area(0.9).to_value(u.deg**2) == pytest.approx(result.probability.pixel_area)
     assert masked.credible_area(1.0) == masked.credible_area(0.9)
@@ -149,7 +149,8 @@ def test_flat_direction_keeps_null_likelihood_on_map():
     positions = SkyCoord(az=lon*u.deg, el=lat*u.deg, frame=SpacecraftFrame())
     rates = np.ones((12, 1))
     rates[0] = 0.
-    table = SkyGridLocalLocTable(positions, {'X': rates}, template_name='test', amplitude=1.)
+    table = SkyGridLocalLocTable.from_data(positions, {'X': rates},
+                                           template_name='test', amplitude=1.)
     result = localize(table, {'X': [3]}, {'X': [3]}, frames=attitude(), exposures=1., nside=1)
     assert np.isnan(result.scale[0])
     assert_allclose(result.scale[1:], 0.)

@@ -463,6 +463,9 @@ Far-field response catalogs
 HDF5 format produced by bc-tools and gdt-response-creator. Open the file in a
 context manager. Each detector has its own incident-energy and recorded-channel
 axes. Selecting a direction reads at most four pixel matrices from disk.
+Use :meth:`~gdt.core.response.InstrumentResponse.ebounds` to obtain the GDT
+:class:`~gdt.core.data_primitives.Ebounds` for a detector directly from the
+catalog metadata.
 
 .. code-block:: python
 
@@ -483,7 +486,8 @@ axes. Selecting a direction reads at most four pixel matrices from disk.
         table = irf.fold_spectrum(model, params)
 
         # Sum all measured channels of this detector into one localization group.
-        groups = {detector: np.ones((1, drm.num_chans), dtype=bool)}
+        num_channels = irf.ebounds(detector).num_intervals
+        groups = {detector: np.ones((1, num_channels), dtype=bool)}
         flux = model.integrate(params, (50., 300.)) * u.ph / (u.cm**2 * u.s)
         grouped = irf.fold_spectrum(model, params, channel_masks=groups,
                                     template_name="power law", amplitude=flux)

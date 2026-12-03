@@ -48,13 +48,19 @@ def _derivative(data, ratio, order):
 
 
 class FastNormFit:
-    """Fit the scale of a Poisson source template over a known background.
+    """Fit a source normalization against known Poisson background counts.
 
-    For data d, background b, and unit source counts s, the mean is b + a*s.
-    The constrained maximum has a >= 0. The solver follows the Newton steps
-    and final Halley correction of bc-tools. The error is the local quadratic
-    estimate for a one-unit decrease in TS. For an underfluctuation,
-    allow_negative=True returns the original signed Gaussian approximation.
+    The expected counts are the sum of background and scaled source counts.
+    The fit uses Newton iterations followed by a Halley correction.
+
+    Args:
+        max_iter (int, optional): Maximum Newton iterations. Default is 1000.
+        conv_frac_tol (float, optional): Fractional tolerance on the normalization
+            step. Default is 0.001.
+        zero_ts_tol (float, optional): Tolerance for rounding a small negative test
+            statistic to zero. Default is 1e-5.
+        allow_negative (bool, optional): Use a signed Gaussian approximation for
+            an underfluctuation. The default constrains the normalization to be nonnegative.
     """
 
     def __init__(self, max_iter=1000, conv_frac_tol=1e-3, zero_ts_tol=1e-5,
@@ -69,12 +75,33 @@ class FastNormFit:
 
     @staticmethod
     def ts(data, bkg, unit_excess, norm):
-        """Evaluate twice the source-to-null log likelihood ratio at one or more scales."""
+        """Evaluate twice the source-to-background log likelihood ratio.
+
+        Args:
+            data (array-like): Observed counts in independent measurement bins.
+            bkg (array-like): Known background counts in the same bins.
+            unit_excess (array-like): Expected source counts in each bin at unit normalization.
+            norm (float or array-like): Source scale(s) at which to evaluate the statistic.
+
+        Returns:
+            float or numpy.ndarray: Test statistic at each requested normalization.
+        """
         return _ts(*_inputs(data, bkg, unit_excess), norm)[()]
 
     @staticmethod
     def dts(data, bkg, unit_excess, norm, order=1):
-        """Evaluate the analytic derivative of TS of positive integer order."""
+        """Evaluate the derivative of the test statistic with respect to normalization.
+
+        Args:
+            data (array-like): Observed counts in independent measurement bins.
+            bkg (array-like): Known background counts in the same bins.
+            unit_excess (array-like): Expected source counts in each bin at unit normalization.
+            norm (float or array-like): Source scale(s) at which to evaluate the statistic.
+            order (int, optional): Positive derivative order. Default is 1.
+
+        Returns:
+            float or numpy.ndarray: Derivative at each requested normalization.
+        """
         order = index(order)
         if order < 1:
             raise ValueError('derivative order must be positive')
@@ -85,10 +112,18 @@ class FastNormFit:
         return np.where(invalid, np.nan, result)[()]
 
     def solve(self, data, bkg, unit_excess):
-        """Return (TS, normalization, error, failed) for one source direction.
+        """Fit the source scale for a single direction.
 
-        A flat response leaves the amplitude and error undefined (NaN) and
-        sets failed=True. Its likelihood equals the background-only likelihood.
+        Args:
+            data (array-like): Observed counts in independent measurement bins.
+            bkg (array-like): Known background counts in the same bins.
+            unit_excess (array-like): Expected source counts in each bin at unit normalization.
+
+        Returns:
+            tuple: Test statistic, fitted scale, uncertainty in the scale, and boolean
+                failure flag. The uncertainty uses the local quadratic approximation.
+                A flat response has undefined scale and uncertainty (NaN) and sets the
+                failure flag. With finite null likelihood its test statistic is zero.
         """
         data, bkg, source = _inputs(data, bkg, unit_excess)
         ts, norm, error, failed = self._solve_rows(data, bkg, source[None, :])
