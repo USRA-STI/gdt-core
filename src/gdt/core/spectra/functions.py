@@ -31,7 +31,7 @@ from typing import List, Tuple
 
 import numpy as np
 from scipy.integrate import trapezoid, quad
-from scipy.special import erfc
+from scipy.special import erf, erfc, exp1, exprel, gamma, gammainc, gammaincc, log_ndtr
 
 __all__ = ['Band', 'BandOld', 'BlackBody', 'BrokenPowerLaw', 'Comptonized',
            'DoubleBrokenPowerLaw', 'GaussLine', 'GaussLineMult',
@@ -40,6 +40,9 @@ __all__ = ['Band', 'BandOld', 'BlackBody', 'BrokenPowerLaw', 'Comptonized',
            'PowerLaw', 'PowerLawMult', 'SmoothlyBrokenPowerLaw',
            'SunyaevTitarchuk', 'TanakaPulsar', 'YangSoongPulsar', 'Function',
            'SuperFunction']
+
+
+_KEV_TO_ERG = 1.602e-9  # Historical GDT energy-flux convention
 
 
 class Function(ABC):
@@ -173,11 +176,12 @@ class Function(ABC):
         Returns:        
             (np.array)
         """
-        full_params = np.zeros(self.nparams)
-        free = np.array(self.free)
-        full_params[free] = params
-        full_params[~free] = np.array(self.default_values)[~free]
-        return self.eval(full_params, x, **kwargs)
+        return self.eval(self._with_fixed_params(params), x, **kwargs)
+
+    def _with_fixed_params(self, params):
+        values = np.array(self.default_values, dtype=float)
+        values[np.asarray(self.free, dtype=bool)] = params
+        return values
 
     def integrate(self, params, erange, num_points=1000, log=True,
                   energy=False):
@@ -224,7 +228,7 @@ class Function(ABC):
             flux = trapezoid(spectrum, energies)
         # energy flux
         else:
-            flux = trapezoid(energies * spectrum, energies) * 1.602e-9
+            flux = trapezoid(energies * spectrum, energies) * _KEV_TO_ERG
 
         return flux
 
@@ -426,7 +430,128 @@ class SuperFunction(Function):
 
 
 # ---- functions
-class PowerLaw(Function):
+class _AnalyticIntegral(Function):
+    """Integrate a model's zeroth or first energy moment on one interval."""
+
+    def integrate(self, params, erange, num_points=1000, log=True, energy=False):
+        """Return the analytic photon flux or energy flux (erg cm⁻² s⁻¹).
+
+        Accept the same arguments as Function.integrate. The result is
+        independent of num_points and log. Fixed parameters keep their
+        current default values when only the free parameters are supplied.
+        """
+        # A subclass can customize eval without supplying an antiderivative
+        # for its new spectrum; keep integrating that actual spectrum.
+        if (type(self).eval is not type(self)._analytic_eval or
+                (len(params) != self.nparams and type(self).fit_eval is not Function.fit_eval)):
+            return super().integrate(params, erange, num_points, log, energy)
+        params = np.asarray(params, dtype=float)
+        if len(params) != self.nparams:
+            if len(params) != sum(self.free):
+                raise ValueError('Incorrect number of parameters')
+            params = self._with_fixed_params(params)
+        lo, hi = map(float, erange)
+        if lo == hi:
+            return 0.0
+        sign = 1 if lo < hi else -1
+        moment = self._integral(params, min(lo, hi), max(lo, hi), int(energy))
+        return sign * moment * (_KEV_TO_ERG if energy else 1.0)
+
+
+def _power_integral(lo, hi, index, pivot=1., order=0):
+    """Moment of (E/pivot)**index with unit amplitude."""
+    shape = index + order + 1
+    # Anchor at the larger power to avoid overflow in the relative factor.
+    anchor = hi if shape > 0 else lo
+    if lo == 0 and shape <= 0:
+        return np.inf
+    if np.isposinf(hi):
+        if shape >= 0:
+            return np.inf
+        return (lo / pivot)**index * lo**(order + 1) / -shape
+    scale = (anchor / pivot)**index * anchor**(order + 1)
+    if lo == 0:
+        return scale / shape
+    log_ratio = np.log1p((hi - lo) / lo)
+    return scale * log_ratio * exprel(-abs(shape) * log_ratio)
+
+
+def _upper_gamma_fraction(shape, x):
+    """Upper incomplete gamma via its continued fraction (DLMF 8.9.2).
+
+    Used for nonpositive shape and x >= 1, where the continued fraction
+    converges without recurrence through the pole of the complete gamma.
+    """
+    if np.isposinf(x):
+        return 0.0
+    denominator = x + 1 - shape
+    c = 1 / np.finfo(float).tiny
+    d = 1 / denominator
+    fraction = d
+    tolerance = 4 * np.finfo(float).eps
+    for n in range(1, 300):
+        numerator = n * (shape - n)
+        denominator += 2
+        d = 1 / (denominator + numerator * d)
+        c = denominator + numerator / c
+        change = c * d
+        fraction *= change
+        if abs(change - 1) <= tolerance:
+            break
+    return np.exp(shape * np.log(x) - x) * fraction
+
+
+def _gamma_interval(shape, lo, hi):
+    """Integral of x**(shape-1) exp(-x) between nonnegative bounds."""
+    if lo == 0 and shape <= 0:
+        return np.inf
+    if shape > 0:
+        # Use the upper tail when both lower CDF values approach one.
+        upper_at_lo = gammaincc(shape, lo)
+        if upper_at_lo < 0.5:
+            mass = upper_at_lo - gammaincc(shape, hi)
+        else:
+            mass = gammainc(shape, hi) - gammainc(shape, lo)
+        return gamma(shape) * mass
+    if shape == 0:
+        return exp1(lo) - exp1(hi)
+
+    # Below x=1 the power series of exp(-x) converges rapidly. Integrate
+    # each term over the bin directly, which also works near shape=0.
+    total = 0.0
+    if lo < 1:
+        end = min(hi, 1)
+        coefficient = 1.0
+        tolerance = np.finfo(float).eps
+        for n in range(32):
+            term = coefficient * _power_integral(lo, end, shape + n - 1)
+            total += term
+            if abs(term) <= abs(total) * tolerance:
+                break
+            coefficient *= -1 / (n + 1)
+        lo = end
+    if lo < hi:
+        total += _upper_gamma_fraction(shape, lo) - _upper_gamma_fraction(shape, hi)
+    return total
+
+
+def _cutoff_integral(amplitude, index, pivot, scale, lo, hi, order):
+    """Moment of a power law with exponential folding scale in keV."""
+    shape = index + order + 1
+    # A local expansion avoids subtracting nearly equal antiderivatives
+    # when the bin is tiny relative to the spectrum's variation scale.
+    mid = lo + (hi - lo) / 2
+    width = hi - lo
+    slope = (index + order) / mid - 1 / scale
+    if width * (abs(slope) + (abs(index + order) + 1) / mid) < 1e-4:
+        curvature = slope**2 - (index + order) / mid**2
+        density = amplitude * (mid / pivot)**index * np.exp(-mid / scale)
+        return width * density * mid**order * (1 + width**2 * curvature / 24)
+    return (amplitude * (scale / pivot)**index * scale**(order + 1)
+            * _gamma_interval(shape, lo / scale, hi / scale))
+
+
+class PowerLaw(_AnalyticIntegral):
     r"""A power law function:
     
     :math:`F(E) = A \bigl(\frac{E}{E_{piv}}\bigr)^{\lambda}`,
@@ -463,8 +588,14 @@ class PowerLaw(Function):
     def eval(self, params, x):
         return params[0] * (x / params[2]) ** params[1]
 
+    _analytic_eval = eval
 
-class Comptonized(Function):
+    def _integral(self, params, lo, hi, order):
+        amplitude, index, pivot = params
+        return amplitude * _power_integral(lo, hi, index, pivot, order)
+
+
+class Comptonized(_AnalyticIntegral):
     r"""An exponentially cut-off power law, parametrized by the
     peak of the :math:`\nu F_{\nu}` spectrum:
     
@@ -496,8 +627,22 @@ class Comptonized(Function):
         logfxn = -x * (2.0 + index) / Epeak + index * np.log(x / Epiv)
         return A * np.exp(logfxn)
 
+    _analytic_eval = eval
 
-class Band(Function):
+    def _integral(self, params, lo, hi, order):
+        amplitude, peak, index, pivot = params
+        if index == -2.0:
+            return 0.0  # Same convention as eval().
+        scale = peak / (2 + index)
+        if scale < 0:
+            # This is an exponentially rising spectrum, outside the fitted
+            # Epeak model domain. Preserve its finite-interval evaluation.
+            return quad(lambda x: amplitude * (x / pivot)**index * np.exp(-x / scale)
+                        * x**order, lo, hi)[0]
+        return _cutoff_integral(amplitude, index, pivot, scale, lo, hi, order)
+
+
+class Band(_AnalyticIntegral):
     r"""The Band GRB function (a type of smoothly broken power law), parametrized 
     by the peak of the :math:`\nu F_{\nu}` spectrum:
     
@@ -540,6 +685,22 @@ class Band(Function):
         dindex = alpha - beta
         logfxn[~idx] = np.log(A) + dindex * np.log(dindex * e0 / Epiv) - dindex + beta * np.log(x[~idx] / Epiv)
         return np.exp(logfxn)
+
+    _analytic_eval = eval
+
+    def _integral(self, params, lo, hi, order):
+        amplitude, peak, alpha, beta, pivot = params
+        scale = peak / (2 + alpha)
+        transition = (alpha - beta) * scale
+        total = 0.0
+        if lo < transition:
+            total = _cutoff_integral(amplitude, alpha, pivot, scale,
+                                     lo, min(hi, transition), order)
+        if hi > transition:
+            # Anchor the high-energy power law at the continuous join.
+            at_break = amplitude * (transition / pivot)**alpha * np.exp(beta - alpha)
+            total += at_break * _power_integral(max(lo, transition), hi, beta, transition, order)
+        return total
 
 
 class BandOld(Function):
@@ -1079,7 +1240,7 @@ class OTTS(Function):
         return fxn
 
 
-class GaussLine(Function):
+class GaussLine(_AnalyticIntegral):
     r"""A Gaussian Line:
         
     :math:`F(E) = A \frac{\text{erfc}(a_l)-\text{erfc}(a_r)}{2(E_r-E_l)}, \\
@@ -1090,12 +1251,12 @@ class GaussLine(Function):
     
     and where 
     
-    * :math:`A` is the amplitude in ph/s/cm^2/keV
+    * :math:`A` is the integrated line flux in ph/s/cm^2
     * :math:`E_{cen}` is the centroid energy in keV
-    * :math:`W` is the FHWM in keV
+    * :math:`W` is the FWHM in keV
     """
     nparams = 3
-    param_list = [('A', 'ph/s/cm^2/keV', 'Amplitude'),
+    param_list = [('A', 'ph/s/cm^2', 'Integrated line flux'),
                   ('Ecen', 'keV', 'Centroid Energy'),
                   ('W', 'keV', 'FWHM')]
     default_values = [0.01, 100.0, 8.0]
@@ -1120,6 +1281,47 @@ class GaussLine(Function):
         ar = (er - Ecen) / (np.sqrt(2.0) * sig)
         fxn = A * (erfc(al) - erfc(ar)) / (2.0 * (er - el))
         return fxn
+
+    _analytic_eval = eval
+
+    def _integral(self, params, lo, hi, order):
+        amplitude, center, width = params
+        if width == 0:
+            return amplitude * center**order if lo <= center < hi else 0.0
+        if width < 0:
+            raise ValueError('Gaussian line FWHM must be nonnegative')
+        sigma = width / 2.35482
+        left, right = (lo - center) / sigma, (hi - center) / sigma
+        zwidth = (hi - lo) / sigma
+        center_z = (left + right) / 2 if np.isfinite(zwidth) else 0.
+        norm = 1 / np.sqrt(2 * np.pi)
+        if zwidth * (1 + abs(center_z)) < 1e-4:
+            # The centered analytic series retains close endpoints and the
+            # first moment even when the lower energy is zero.
+            mass0 = norm * np.exp(-center_z**2 / 2) * zwidth
+            mass = mass0 * (1 + (center_z**2 - 1) * zwidth**2 / 24)
+            if order:
+                midpoint = lo + (hi - lo) / 2
+                return amplitude * (midpoint * mass - sigma * center_z * mass0 * zwidth**2 / 12)
+            return amplitude * mass
+        # Use the small tail probability on each side. For a bin crossing
+        # the centroid, erf subtracts terms of opposite sign.
+        if left <= 0 <= right:
+            mass = (erf(right / np.sqrt(2)) - erf(left / np.sqrt(2))) / 2
+        else:
+            near, far = sorted((abs(left), abs(right)))
+            log_near = log_ndtr(-near)
+            mass = -np.exp(log_near) * np.expm1(log_ndtr(-far) - log_near)
+        if order == 0:
+            return amplitude * mass
+        # The first moment includes the difference in density at the edges.
+        if not np.isfinite(zwidth):
+            edge_term = norm * (np.exp(-left**2 / 2) - np.exp(-right**2 / 2))
+            return amplitude * (center * mass + sigma * edge_term)
+        log_ratio = zwidth * center_z
+        nearer_density = norm * np.exp(-0.5 * min(abs(left), abs(right))**2)
+        edge_term = -np.sign(log_ratio) * nearer_density * np.expm1(-abs(log_ratio))
+        return amplitude * (center * mass + sigma * edge_term)
 
 
 class LowEnergyCutoff(Function):

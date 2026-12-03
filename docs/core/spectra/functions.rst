@@ -117,21 +117,31 @@ called when fitting):
            0.0340646 , 0.01581139, 0.007339  , 0.00340646, 0.00158114])
 
 
-Often we want to know what the photon or energy flux is for a given spectrum
-over a certain energy rain.  We can easily integrate our spectrum and get out
-such a flux using the :meth:`~gdt.core.spectra.functions.Function.integrate()` 
-method.  To do this, we need to provide the function parameters (can be all 
-parameters or only the free parameters), define the energy range over which we 
-will integrate, and specify if we integrating over the photon spectrum or the 
-energy spectrum:
+Use :meth:`~gdt.core.spectra.functions.Function.integrate` to obtain the
+photon or energy flux between two energy bounds in keV. Supply the full
+parameter vector or just the free parameters. For example,
 
-    >>> # integrate over 50-300 keV to produce the photon flux (ph/cm^2/s)
-    >>> pl.integrate(params, (50.0, 300.0), energy=False)
-    8.293165460937157
-    
-    >>> # integrate over 50-300 keV to produce the energy flux (erg/cm^2/s)
-    >>> pl.integrate(params, (50.0, 300.0), energy=True)
-    1.5436256788927548e-06
+    >>> round(pl.integrate(params, (50., 300.)), 6)  # ph/cm²/s
+    8.293155
+    >>> float(f"{pl.integrate(params, (50., 300.), energy=True):.7g}")  # erg/cm²/s
+    1.543625e-06
+
+PowerLaw, Comptonized, Band, and GaussLine integrate the photon spectrum and
+its first energy moment analytically over a finite energy bin. The power-law
+integral includes its logarithmic limit. Band splits bins that cross its join.
+The cutoff models use incomplete gamma integrals for their physical Epeak
+parameters. Comptonized also preserves its historical zero at index −2 and
+uses numerical integration for the rising exponential at indices below −2.
+The general Function and composite spectra use sampled integration. The
+``num_points`` and ``log`` settings control that sampled grid.
+
+For GaussLine, the amplitude is the integrated photon flux and the width
+is the FWHM in keV. Its bin integral uses Gaussian probabilities at the
+specified edges, so a narrow line close to an edge can contribute to two
+channels. For exactly zero FWHM, a line contributes its full flux to the
+half-open photon bin containing the centroid (lower edge included).
+The integral folding method on a GDT response uses these model integrals
+before applying the response matrix.
 
 .. _spectra-functions-superfunction:
 
