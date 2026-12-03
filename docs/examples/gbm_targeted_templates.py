@@ -27,6 +27,7 @@ ARCHIVE_URL = 'https://fermi.gsfc.nasa.gov/ssc/data/analysis/gbm/templates.tar.g
 DATA_URL = f'https://heasarc.gsfc.nasa.gov/FTP/fermi/data/gbm/bursts/2016/bn{BURST}/current/'
 TRIGDAT = f'glg_trigdat_all_bn{BURST}_v02.fit'
 TCAT = f'glg_tcat_all_bn{BURST}_v01.fit'
+BCAT = f'glg_bcat_all_bn{BURST}_v02.fit'
 
 
 def example_files(directory):
