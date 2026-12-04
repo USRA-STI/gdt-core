@@ -126,14 +126,14 @@ def _set_offset_axes(ax, extent, title):
            title=title)
 
 
-def plot_direct_ts(delta_ts, visible_pixels, region99, peak, reference, earth, radius, *, nside):
+def plot_direct_ts(delta_ts, visible_pixels, wilks_limit, peak, reference, earth, radius, *, nside):
     """Show the direct model's TS loss relative to the best visible direction.
 
     Earth-occulted pixels have their own color. Visible pixels beyond the
-    99% credible boundary saturate at the largest TS loss inside the region.
+    joint 99% Wilks confidence region saturate at the supplied threshold.
     """
-    limit = np.max(delta_ts[region99])
-    norm = plt.Normalize(vmin=0, vmax=limit)
+    region99 = visible_pixels & (delta_ts <= wilks_limit)
+    norm = plt.Normalize(vmin=0, vmax=wilks_limit)
     cmap = plt.colormaps['Blues_r'].with_extremes(bad=_WATER)
     loss = np.ma.array(delta_ts, mask=~visible_pixels)
     outline = dict(levels=[0.5], colors='#343434', linewidths=1.4, linestyles='--')
@@ -172,7 +172,7 @@ def plot_direct_ts(delta_ts, visible_pixels, region99, peak, reference, earth, r
 
     fig.colorbar(image, cax=fig.add_subplot(grid[2]), extend='max',
                  label='Relative TS loss (ΔTS)')
-    handles = [*markers, Line2D([], [], ls='--', color='#343434', label='99% credible region'),
+    handles = [*markers, Line2D([], [], ls='--', color='#343434', label='99% Wilks confidence region'),
                Patch(facecolor=_WATER, label='Occulted pixels'),
                Line2D([], [], color=_LIMB, lw=1, marker='D', ms=4, label='Earth limb / center')]
     fig.legend(handles=handles, loc='outside lower center', ncols=5, frameon=False)
