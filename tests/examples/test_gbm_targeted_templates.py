@@ -60,10 +60,16 @@ def test_archive_template_channel_detector_order_and_interpolation(tmp_path):
             tar.addfile(info, out)
 
     coords = example.native_grid(SpacecraftFrame())
-    direct, combined = example.response_tables(archive, coords, 358.75*u.deg, 130*u.deg)
+    direct = example.direct_response(archive, coords)
+    scattered = example.atmospheric_response(archive, coords, 358.75*u.deg, 130*u.deg)
     np.testing.assert_array_equal(direct.get_rates(coords[678])['n3'], [0, 0, 0, 15, 0, 0])
+    np.testing.assert_array_equal(scattered.get_rates(coords[678])['n3'], [0, 0, 0, 6, 0, 0])
+    assert scattered.amplitude == direct.amplitude == 1*u.ph/(u.cm**2*u.s)
+    with pytest.raises(ValueError, match='zenith'):
+        example.atmospheric_response(archive, coords, 42*u.deg, 140*u.deg)
+
+    _, combined = example.response_tables(archive, coords, 358.75*u.deg, 130*u.deg)
     np.testing.assert_array_equal(combined.get_rates(coords[678])['n3'], [0, 0, 0, 21, 0, 0])
-    assert combined.amplitude == 1*u.ph/(u.cm**2*u.s)
     outside, fallback = example.response_tables(archive, coords, 42*u.deg, 140*u.deg)
-    np.testing.assert_array_equal(outside.rates['n3'], fallback.rates['n3'])
-    np.testing.assert_array_equal(direct.rates['n3'], fallback.rates['n3'])
+    assert fallback is outside
+    np.testing.assert_array_equal(outside.rates['n3'], direct.rates['n3'])

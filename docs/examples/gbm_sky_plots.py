@@ -111,44 +111,94 @@ def plot_localizations(regions, peaks, reference, earth, radius, *, nside):
     return fig
 
 
-def plot_statistic_maps(ts, density, regions, peaks, reference, earth, radius, *, nside):
-    """Compare all-sky likelihood-ratio TS and local sky density in deg⁻²."""
-    fig = plt.figure(figsize=(12, 7.8), layout='constrained')
-    grid = fig.add_gridspec(2, 3, width_ratios=[1, 1, 0.035])
-    dx, dy, detail_pixels, extent = _detail_grid(regions, reference, nside)
-    max_ts = max(values.max() for values in ts.values())
-    max_density = max(values.max() for values in density.values())
-    for col, label in enumerate(ts):
-        sky = fig.add_subplot(grid[0, col], projection='mollweide')
-        x, y, ra, dec = _sky_background(
-            sky, earth.ra, earth.dec, radius, center_lon=180,
-            xlabel='Right ascension (ICRS)', ylabel='Declination', fill_earth=False)
-        # Use the pixel at each display cell's center to retain the HEALPix values.
-        lon = (ra[:-1, :-1] + ra[1:, 1:]) / 2
-        lat = (dec[:-1, :-1] + dec[1:, 1:]) / 2
-        pixels = hp.ang2pix(nside, lon.to_value(u.deg), lat.to_value(u.deg), lonlat=True)
-        ts_image = sky.pcolormesh(x, y, ts[label][pixels], cmap='YlOrRd',
-                                 vmin=0, vmax=max_ts, zorder=-1, rasterized=True)
-        peak_ra, peak_dec = hp.pix2ang(nside, np.argmax(ts[label]), lonlat=True)
-        sky.plot(*_map_xy(peak_ra*u.deg, peak_dec*u.deg, 180), '*',
-                 ms=10, mfc='white', mec='black', zorder=4)
-        sky.set_title(label, fontsize=13)
+def _plot_positions(ax, peak_xy, reference_xy):
+    """Mark the fitted position and the independent Swift/XRT reference."""
+    peak, = ax.plot(*peak_xy, 'o', ms=9, mfc='none', mec='#de550d', mew=1.8,
+                    zorder=6, label='Native response peak')
+    reference, = ax.plot(*reference_xy, '*', ms=10, mfc='gold', mec='black',
+                         mew=0.8, zorder=5, label='Swift/XRT')
+    return peak, reference
 
-        detail = fig.add_subplot(grid[1, col])
-        density_image = detail.pcolormesh(dx, dy, density[label][detail_pixels], shading='nearest',
-                                          cmap='Blues', vmin=0, vmax=max_density, rasterized=True)
-        detail.contour(dx, dy, regions[label][detail_pixels], levels=[0.5],
-                       linewidths=1, colors='0.3', linestyles='--')
-        detail.plot(0, 0, '*', ms=11, mfc='gold', mec='black', label='Swift/XRT')
-        peak = peaks[label].transform_to(reference.skyoffset_frame())
-        detail.plot(peak.lon.deg, peak.lat.deg, 'o', ms=7, mfc='none', mec='#c93f10',
-                    mew=1.7, label='Native peak')
-        detail.set(xlim=(extent, -extent), ylim=(-extent, extent), aspect='equal',
-                   xlabel='Longitude offset from Swift/XRT (deg)', ylabel='Latitude offset (deg)')
-        detail.legend(loc='lower left', fontsize=8)
 
-    fig.colorbar(ts_image, cax=fig.add_subplot(grid[0, 2]), label='Likelihood-ratio TS')
-    fig.colorbar(density_image, cax=fig.add_subplot(grid[1, 2]), label='Posterior density (deg⁻²)')
+def _set_offset_axes(ax, extent, title):
+    ax.set(xlim=(extent, -extent), ylim=(-extent, extent), aspect='equal',
+           xlabel='Longitude offset from Swift/XRT (deg)', ylabel='Latitude offset (deg)',
+           title=title)
+
+
+def plot_direct_ts(delta_ts, visible_pixels, region99, peak, reference, earth, radius, *, nside):
+    """Show the direct model's TS loss relative to the best visible direction.
+
+    Earth-occulted pixels have their own color. Visible pixels beyond the
+    99% credible boundary saturate at the largest TS loss inside the region.
+    """
+    limit = np.max(delta_ts[region99])
+    norm = plt.Normalize(vmin=0, vmax=limit)
+    cmap = plt.colormaps['Blues_r'].with_extremes(bad=_WATER)
+    loss = np.ma.array(delta_ts, mask=~visible_pixels)
+    outline = dict(levels=[0.5], colors='#343434', linewidths=1.4, linestyles='--')
+
+    fig = plt.figure(figsize=(12, 4.6), layout='constrained')
+    grid = fig.add_gridspec(1, 3, width_ratios=(1.45, 1, 0.045))
+    sky = fig.add_subplot(grid[0], projection='mollweide')
+    detail = fig.add_subplot(grid[1])
+    x, y, ra, dec = _sky_background(
+        sky, earth.ra, earth.dec, radius, center_lon=180, xlabel='Right ascension (ICRS)',
+        ylabel='Declination', fill_earth=False)
+    # Sample each display cell at its center; retain the native RING pixel values.
+    lon = (ra[:-1, :-1] + ra[1:, 1:]) / 2
+    lat = (dec[:-1, :-1] + dec[1:, 1:]) / 2
+    pixels = hp.ang2pix(nside, lon.to_value(u.deg), lat.to_value(u.deg), lonlat=True)
+    image = sky.pcolormesh(x, y, loss[pixels], cmap=cmap, norm=norm, zorder=-1,
+                           rasterized=True)
+    sky.contour((x[:-1, :-1] + x[1:, 1:]) / 2, lat.to_value(u.rad), region99[pixels],
+                **outline)
+    _plot_positions(sky, _map_xy(peak.ra, peak.dec, 180), _map_xy(reference.ra, reference.dec, 180))
+    sky.set_title('Direct response · all sky', pad=12)
+
+    dx, dy, pixels, extent = _detail_grid({'Direct': region99}, reference, nside)
+    detail.pcolormesh(dx, dy, loss[pixels], cmap=cmap, norm=norm,
+                      shading='nearest', rasterized=True)
+    detail.contour(dx, dy, region99[pixels], **outline)
+    origin = reference.skyoffset_frame()
+    earth_local = earth.transform_to(origin)
+    distance = angular_separation(dx*u.deg, dy*u.deg, earth_local.lon, earth_local.lat)
+    if distance.min() < radius < distance.max():
+        detail.contour(dx, dy, distance.to_value(u.deg), levels=[radius.to_value(u.deg)],
+                       colors=_LIMB, linewidths=1)
+    local = peak.transform_to(origin)
+    markers = _plot_positions(detail, (local.lon.deg, local.lat.deg), (0, 0))
+    _set_offset_axes(detail, extent, 'Direct response · source region')
+
+    fig.colorbar(image, cax=fig.add_subplot(grid[2]), extend='max',
+                 label='Relative TS loss (ΔTS)')
+    handles = [*markers, Line2D([], [], ls='--', color='#343434', label='99% credible region'),
+               Patch(facecolor=_WATER, label='Occulted pixels'),
+               Line2D([], [], color=_LIMB, lw=1, marker='D', ms=4, label='Earth limb / center')]
+    fig.legend(handles=handles, loc='outside lower center', ncols=5, frameon=False)
+    return fig
+
+
+def plot_posterior_maps(density, regions, peaks, reference, *, nside):
+    """Compare normalized posterior sky densities in deg⁻² on one color scale."""
+    fig = plt.figure(figsize=(10, 4.8), layout='constrained')
+    grid = fig.add_gridspec(1, 3, width_ratios=(1, 1, 0.045))
+    dx, dy, pixels, extent = _detail_grid(regions, reference, nside)
+    norm = plt.Normalize(vmin=0, vmax=max(values.max() for values in density.values()))
+    origin = reference.skyoffset_frame()
+    for col, (label, values) in enumerate(density.items()):
+        ax = fig.add_subplot(grid[col])
+        image = ax.pcolormesh(dx, dy, values[pixels], shading='nearest', cmap='Blues',
+                              norm=norm, rasterized=True)
+        ax.contour(dx, dy, regions[label][pixels], levels=[0.5], linewidths=1.4,
+                   colors='#343434', linestyles='--')
+        local = peaks[label].transform_to(origin)
+        markers = _plot_positions(ax, (local.lon.deg, local.lat.deg), (0, 0))
+        _set_offset_axes(ax, extent, label)
+
+    fig.colorbar(image, cax=fig.add_subplot(grid[2]), label='Posterior density (deg⁻²)')
+    boundary = Line2D([], [], ls='--', color='#343434', label='90% credible region')
+    fig.legend(handles=[*markers, boundary], loc='outside lower center', ncols=3, frameon=False)
     return fig
 
 

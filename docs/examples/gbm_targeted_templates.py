@@ -94,25 +94,14 @@ def atmospheric_bracket(azimuth, zenith):
     return lower, (lower + 5) % 360, (az - lower) / 5
 
 
-def response_tables(archive, directions, azimuth, zenith):
-    """Read the measured-channel groups 1–6 of all twelve NaI detectors.
-
-    The returned tables use the same normal Band template and native sky grid.
-    The archive tabulates responses at a fixed spectral normalization. Report
-    amplitude relative to that normalization.
-    """
+def _load_templates(archive, directions, names):
+    """Load selected members of the NASA archive on the common NaI grid."""
     from gdt.core.localization import SkyGridLocalLocTable
 
-    bracket = atmospheric_bracket(azimuth, zenith)
-    names = ['templates/GBM/direct/nai.npy']
-    if bracket is not None:
-        lower, upper, weight = bracket
-        names.extend(f'templates/GBM/atmo_nai/atmrates_az{az}_zen130.npy' for az in (lower, upper))
     channel_masks = {det: np.eye(8, dtype=bool)[1:7] for det in DETECTORS}
     detector_map = {det: ('nai', i) for i, det in enumerate(DETECTORS)}
     tables = {}
-    # The archive contains ~270 MiB of templates. Read it once and only
-    # unpack the three arrays needed at this attitude.
+    # Stream the archive and extract only the requested arrays.
     with tempfile.TemporaryDirectory() as temporary, tarfile.open(archive, 'r|gz') as package:
         for member in package:
             if member.name not in names:
@@ -130,12 +119,42 @@ def response_tables(archive, directions, azimuth, zenith):
                 break
     if missing := set(names) - tables.keys():
         raise ValueError(f'GBM response archive is missing {sorted(missing)}')
+    return [tables[name] for name in names]
+
+
+def direct_response(archive, directions):
+    """Load the normal Band template for photons arriving directly from the source."""
+    direct, = _load_templates(archive, directions, ['templates/GBM/direct/nai.npy'])
+    return direct
+
+
+def atmospheric_response(archive, directions, azimuth, zenith):
+    """Interpolate the scattered component at the spacecraft-frame Earth direction."""
+    from gdt.core.localization import SkyGridLocalLocTable
+
+    bracket = atmospheric_bracket(azimuth, zenith)
     if bracket is None:
-        return tables[names[0]], tables[names[0]]
-    direct, low, high = (tables[name] for name in names)
-    combined = {det: direct.rates[det] + (1 - weight) * low.rates[det] + weight * high.rates[det]
-                for det in DETECTORS}
+        raise ValueError('GBM atmospheric templates cover Earth zenith angles from 125° to 135°')
+    lower, upper, weight = bracket
+    names = [f'templates/GBM/atmo_nai/atmrates_az{az}_zen130.npy' for az in (lower, upper)]
+    low, high = _load_templates(archive, directions, names)
+    rates = {det: (1 - weight) * low.rates[det] + weight * high.rates[det]
+             for det in DETECTORS}
+    return SkyGridLocalLocTable.from_data(
+        directions, rates, template_name=TEMPLATE_NAME,
+        amplitude=REFERENCE_FLUX, channel_masks=low.channel_masks)
+
+
+def response_tables(archive, directions, azimuth, zenith):
+    """Return the direct and total tables, using direct alone outside atmospheric coverage."""
+    from gdt.core.localization import SkyGridLocalLocTable
+
+    direct = direct_response(archive, directions)
+    if atmospheric_bracket(azimuth, zenith) is None:
+        return direct, direct
+    scattered = atmospheric_response(archive, directions, azimuth, zenith)
+    rates = {det: direct.rates[det] + scattered.rates[det] for det in DETECTORS}
     total = SkyGridLocalLocTable.from_data(
-        directions, combined, template_name=TEMPLATE_NAME,
-        amplitude=REFERENCE_FLUX, channel_masks=channel_masks)
+        directions, rates, template_name=TEMPLATE_NAME,
+        amplitude=REFERENCE_FLUX, channel_masks=direct.channel_masks)
     return direct, total
