@@ -429,6 +429,84 @@ class TestChannelEventList(unittest.TestCase):
         # test operator overloading
         ev_merged = self.ev + ev2
         assert ev_merged.size == 20
+        
+        # single list
+        assert ChannelEventList.merge([self.ev]).size == self.ev.size
+        
+        # no ebounds
+        ev = EventList(times=self.ev.times, channels=self.ev.channels)
+        ev1 = ev.time_slice(0.0, 5.0)
+        ev2 = ev.time_slice(5.0, 11.0)
+        ev_merged = ChannelEventList.merge([ev1, ev2])
+        assert (ev_merged.times == ev.times).all()
+        assert (ev_merged.channels == ev.channels).all()
+
+        # inconsistent energy bounds
+        ev1.ebounds = self.ev.ebounds
+        ev2.ebounds = Ebounds.from_bounds([5.0, 25.0, 50.0, 100.0], 
+                                          [25.0, 50.0, 100.0, 160.0])
+        with self.assertRaises(ValueError):
+            ChannelEventList.merge([ev1, ev2])
+        
+        # merge non-contiguous channels
+        test_times = [0.706, 1.640, 3.512, 9.602]
+        test_chans = [0, 3, 3, 3]
+        
+        ev1 = self.ev.channel_slice(0, 1)
+        ev2 = self.ev.channel_slice(3, 3)
+        ev2a = ev2.time_slice(0.0, 5.0)
+        ev2b = ev2.time_slice(5.0, 11.0)
+        ev_merged = ChannelEventList.merge([ev1, ev2a, ev2b])
+        assert (ev_merged.times == test_times).all()
+        assert (ev_merged.channels == test_chans).all()    
+
+        # merge non-contiguous channels when some are uncalibrated
+        # uncalibrated channels all map to existing calibrated channels in 
+        # other lists
+        ev1 = self.ev.channel_slice(0, 1)
+        ev2 = self.ev.channel_slice(3, 3)
+        ev2a = ev2.time_slice(0.0, 5.0)
+        ev2a.ebounds = None
+        ev2b = ev2.time_slice(5.0, 11.0)
+        ev_merged = ChannelEventList.merge([ev1, ev2a, ev2b])
+        assert (ev_merged.times == test_times).all()
+        assert (ev_merged.channels == test_chans).all()
+
+        # merge non-contiguous channels when some have inconsistent calibration
+        ev1 = self.ev.channel_slice(0, 1)
+        ev2 = self.ev.channel_slice(3, 3)
+        ev2a = ev2.time_slice(0.0, 5.0)
+        ev2a.ebounds = Ebounds.from_bounds([90.0], [170.0])
+        ev2b = ev2.time_slice(5.0, 11.0)
+        with self.assertRaises(ValueError):
+            ChannelEventList.merge([ev1, ev2a, ev2b])
+    
+        # merge event lists with grouped channels if the channel groupings 
+        # conflict
+        ev1 = ChannelEventList(times=self.ev.times, channels=self.ev.channels,
+                               channel_axis=ChannelBinAxis([0, 2], [1, 3]))
+        ev2 = ChannelEventList(times=self.ev.times, channels=self.ev.channels,
+                               channel_axis=ChannelBinAxis([0], [3]))
+        with self.assertRaises(ValueError):
+            ChannelEventList.merge([ev1, ev2])
+        
+        # merging without ebounds
+        ev1 = self.ev.channel_slice(0, 2)
+        ev2 = self.ev.channel_slice(3, 3)
+        ev1.ebounds = None
+        ev2.ebounds = None
+        ev_merged = ChannelEventList.merge([ev1, ev2])
+        assert (ev_merged.times == self.ev.times).all()
+        assert (ev_merged.channels == self.ev.channels).all()
+
+        # non-contiguous channels where some are calibrated and some are not,
+        # but the uncalibrated introduce new channels, which cannot be merged
+        ev1 = self.ev.channel_slice(0, 1)
+        ev2 = self.ev.channel_slice(3, 3)
+        ev2.ebounds = None
+        with self.assertRaises(ValueError):
+            ChannelEventList.merge([ev1, ev2])
+        
 
     def test_rebin_energy(self):
         

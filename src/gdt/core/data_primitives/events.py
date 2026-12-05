@@ -637,6 +637,121 @@ class ChannelEventList(BaseEventList):
         axis_mask = self._energy_axis.slice_mask(emin, emax)
         return self._slice_spectral_axes(axis_mask)
 
+    @classmethod
+    def merge(cls, eventlists, sort=False, force_unique=True, atol=1e-8):
+        """Merge multiple ChannelEventList objects in time and channel and 
+        energy (if channel-energy mapping is set).
+        
+        Args:
+            eventlist (list of :class:`ChannelEventList`): 
+                A list containing the event lists to be merged
+            sort (bool, optional): 
+                If True, sorts by time after the merge. Default is False.
+            force_unique (bool, optional): 
+                If True, force all events to be unique via brute force sorting. 
+                If False, the event lists will only be checked and masked for 
+                overlapping time ranges. Events can potentially be lost if the 
+                merged event lists contain overlapping times (but not necessarily 
+                duplicate events), however this method is much faster.  
+                Default is True.
+            atol (float, optional): Absolute tolerance for validating 
+                                    overlapping energy bounds. Default is 1e-8.
+        
+        Returns:
+            (:class:`ChannelEventList`)
+        """
+        obj = super().merge(eventlists, sort=sort, force_unique=force_unique)
+        
+        if len(eventlists) <= 1:
+            return obj
+        
+        non_empty = [ev for ev in eventlists if len(ev._channel_axis) > 0]
+        
+        # all event lists are empty
+        if not non_empty:
+            obj._channel_axis = ChannelBinAxis([], [])
+            obj._energy_axis = None
+            return obj
+        
+        ref_chan = non_empty[0]._channel_axis
+        energy_axes = [ev._energy_axis for ev in non_empty \
+                       if ev._energy_axis is not None]
+        
+        # channel boundaries are identical across all non-empty event lists
+        if all(ev._channel_axis.is_identical(ref_chan) for ev in non_empty[1:]):
+            new_chan = ChannelBinAxis(ref_chan.lo_edges.copy(), 
+                                      ref_chan.hi_edges.copy())
+            
+            # no ebounds
+            if not energy_axes:
+                obj._channel_axis = new_chan
+                obj._energy_axis = None
+                return obj
+            
+            # we have ebounds, check the energy mapping
+            ref_energy = energy_axes[0]
+            if all(ax.is_identical(ref_energy, atol=atol) for ax in energy_axes[1:]):
+                new_energy = EnergyBinAxis(ref_energy.lo_edges.copy(),
+                                           ref_energy.hi_edges.copy())
+                obj._channel_axis = new_chan
+                obj._energy_axis = new_energy
+                return obj
+            
+            # energy mapping is inconsistent, we don't know how to merge these
+            raise ValueError('Cannot merge ChannelEventLists with conflicting' \
+                             ' energy bounds for the same channels')
+        
+        # channel boundaries are not contiguous or partially overlapping
+        # between the event lists.  extract the channel boundaries and reorder
+        chan_map = {}
+        for ev in non_empty:
+            c_lo = ev._channel_axis.lo_edges.tolist()
+            c_hi = ev._channel_axis.hi_edges.tolist()
+            has_energy = ev._energy_axis is not None
+            e_lo = ev._energy_axis.lo_edges.tolist() if has_energy else None
+            e_hi = ev._energy_axis.hi_edges.tolist() if has_energy else None
+            
+            for i, key in enumerate(zip(c_lo, c_hi)):
+                e_bounds = (e_lo[i], e_hi[i]) if has_energy else None
+                if key not in chan_map:
+                    chan_map[key] = e_bounds
+                elif e_bounds is not None:
+                    existing = chan_map[key]
+                    if existing is None:
+                        chan_map[key] = e_bounds
+                    elif not (np.isclose(existing[0], e_bounds[0], atol=atol) \
+                              and np.isclose(existing[1], e_bounds[1], atol=atol)):
+                        raise ValueError(f'Conflicting energy bounds for ' \
+                                         f'channel {key}: {existing} vs {e_bounds}')
+        
+        sorted_keys = sorted(chan_map.keys())
+        new_chan_lo = np.array([key[0] for key in sorted_keys], dtype=int)
+        new_chan_hi = np.array([key[1] for key in sorted_keys], dtype=int)
+        
+        # sorted channel edges still overlap
+        if np.any(new_chan_lo[1:] <= new_chan_hi[:-1]):
+            raise ValueError('Cannot merge ChannelEventLists with incompatible' \
+                             ' channel bin definitions')
+        
+        new_chan_axis = ChannelBinAxis(new_chan_lo, new_chan_hi)
+        if not energy_axes:
+            obj._channel_axis = new_chan_axis
+            obj._energy_axis = None
+            return obj
+        
+        # at least one event list is uncalibrated and has new channels
+        if any(chan_map[k] is None for k in sorted_keys):
+            raise ValueError('Cannot merge calibrated and uncalibrated ' \
+                             'ChannelEventLists when uncalibrated lists ' \
+                             'introduce new channels without ebounds')
+        
+        new_emin = np.array([chan_map[k][0] for k in sorted_keys], dtype=float)
+        new_emax = np.array([chan_map[k][1] for k in sorted_keys], dtype=float)
+        new_energy_axis = EnergyBinAxis(new_emin, new_emax)
+        obj._channel_axis = new_chan_axis
+        obj._energy_axis = new_energy_axis
+        return obj
+    
     def rebin_energy(self, method, *args, **kwargs):
         """Rebin the energy channels using the specified binning algorithm.  
         This does not change the number of events in the ChannelEventList, but 
