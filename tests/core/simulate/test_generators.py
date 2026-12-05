@@ -74,7 +74,7 @@ class TestPoissonBackgroundGenerator(TestCase):
         self.assertEqual(dev.size, 3)
         self.assertListEqual(dev.lo_edges.tolist(), emin)
         self.assertCountEqual(dev.hi_edges.tolist(), emax)
-        self.assertCountEqual(dev.exposure.tolist(), [exposure]*3)
+        self.assertEqual(dev.exposure, exposure)
     
     def test_generate(self):
         rates_dev = np.zeros((3, NUM_SIM))
@@ -105,7 +105,7 @@ class TestGaussianBackgroundGenerator(TestCase):
         self.assertEqual(dev.size, 3)
         self.assertListEqual(dev.lo_edges.tolist(), emin)
         self.assertCountEqual(dev.hi_edges.tolist(), emax)
-        self.assertCountEqual(dev.exposure.tolist(), [exposure]*3)
+        self.assertEqual(dev.exposure, exposure)
     
     def test_generate(self):
         rates_dev = np.zeros((3, NUM_SIM))
