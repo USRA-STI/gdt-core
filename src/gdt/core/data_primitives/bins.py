@@ -958,6 +958,17 @@ class TimeBins(ExposureBins):
                                                 Default is True.
     """
     _axis_class = TimeBinAxis
+
+    def rebin(self, bin_func, *args, axis=0, start=None, stop=None, atol=1e-8, 
+              **kwargs):
+
+        # for backwards compatibility
+        if 'tstart' in kwargs:
+            start = kwargs.pop('tstart')
+        if 'tstop' in kwargs:
+            stop = kwargs.pop('tstop')
+        return super().rebin(bin_func, *args, axis=axis, start=start, stop=stop,
+                             atol=1e-8, **kwargs)
  
 
 class EnergyBins(ExposureBins):
@@ -986,6 +997,17 @@ class EnergyBins(ExposureBins):
         """(np.array): Differential rate uncertainty"""
         return self.rate_uncertainty / self.widths
 
+    def rebin(self, bin_func, *args, axis=0, start=None, stop=None, atol=1e-8, 
+              **kwargs):
+        
+        # for backwards compatibility
+        if 'emin' in kwargs:
+            start = kwargs.pop('emin')
+        if 'emax' in kwargs:
+            stop = kwargs.pop('emax')
+        return super().rebin(bin_func, *args, axis=axis, start=start, stop=stop,
+                             atol=1e-8, **kwargs)
+    
     @classmethod
     def sum(cls, bins_list, atol=1e-8):
         """Sum multiple EnergyBins objects together if they have the same bin 
