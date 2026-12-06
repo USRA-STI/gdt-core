@@ -36,6 +36,8 @@ from .parameters import *
 
 __all__ = ['BinAxis', 'ChannelBinAxis', 'EnergyBinAxis', 'TimeBinAxis', 'Range', 
            'ChannelRange', 'TimeRange', 'EnergyRange', 'Intervals', 'Gti', 
-           'Ebounds', 'EventList', 'Bins', 'ExposureBins', 'ChannelBins', 
+           'Ebounds', 'EventList', 'ChannelEventList', 'EnergyEventList', 
+           'PixelChannelEventList', 'PixelEnergyEventList', 'SkyChannelEventList',
+           'SkyEnergyEventList', 'Bins', 'ExposureBins', 'ChannelBins', 
            'TimeBins', 'EnergyBins', 'TimeChannelBins', 'TimeEnergyBins', 
            'ResponseMatrix', 'Parameter']
