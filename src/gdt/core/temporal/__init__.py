@@ -1,1 +1,1 @@
-from .bayesian_lc import BayesianBlocksLightcurve
+from .bayesian_lc import BayesianBlocksLightcurve, estimate_gaussian_uncertainty
