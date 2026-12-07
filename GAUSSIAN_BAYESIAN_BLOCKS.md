@@ -62,7 +62,7 @@ bb.signal_range, bb.duration(0.9), bb.duration_error(0.9)
 | `min_bkg_side` | None | Use order ≤ 1 if a background side is shorter than this. |
 | `min_significance` | None | Ignore Bayesian-block peaks below this many sigmas. |
 | `trigger_time` | None | Fallback peak when none passes `min_significance`; also triggers a warning if the signal range does not contain the trigger. |
-| `allow_truncated`, `truncation_significance` | False, 5 | Allow a signal cut by the start or end of the light curve. |
+| `truncated` | None | `'start'` or `'end'`: the user declares that the signal is cut by that edge of the light curve. The signal range extends to that edge, the background is fitted only on the other side (order ≤ 1) and the durations are lower limits. A warning flags an edge block below 3σ. |
 | `signal_poisson` | True | Gaussian mode only: add the Poisson variance of the signal to σ². |
 | `refit_sigma` | False | Gaussian mode only: rescale σ by sqrt(χ²/dof) of the background fit. |
 
@@ -117,7 +117,7 @@ step takes about 25 min; `fit` and `check` take seconds.
 - **808 are identical.**
 - **3 differ:** an initial `signal_range` that extends beyond the light curve,
   or starts exactly at its edge. These used to raise `IndexError` and now run.
-  The fix can be reverted if preferred.
+  This is a deliberate fix.
 
 **Other differences.**
 
@@ -126,7 +126,7 @@ step takes about 25 min; `fit` and `check` take seconds.
 
 **Tests.**
 
-- 28 new tests.
+- 31 new tests.
 - Full suite: 1020 pass. 5 `spectra/test_fitting.py` failures are pre-existing:
   the environment had scipy 1.15, while the project requires ≥ 1.16.3.
 
@@ -153,13 +153,13 @@ step takes about 25 min; `fit` and `check` take seconds.
 
 ## Known limitations
 
-1. **Truncated signals.** A truncated signal is hard to tell apart from a
-   background trend.
-   - With `max_order=1`: 10/10 detected.
-   - With the default `max_order=2`: 3/10 detected.
-   - No false flags on short GRBs.
-
-   Use `allow_truncated=True` only with `max_order=1`.
+1. **Truncated signals are not detected automatically.** From the data alone,
+   a truncated signal is hard to tell apart from a background trend on that
+   side. An automatic test based on the BIC was prototyped and dropped: it
+   found 3/10 truncated signals with `max_order=2` and 10/10 with
+   `max_order=1`. The user therefore declares it with `truncated='start'` or
+   `'end'`. The background is then extrapolated from one side only, so it is
+   reliable only if it is close to linear.
 2. **T90 is underestimated for faint tails.** Durations are computed inside
    the detected signal range. This is the same as in the Poisson mode.
 3. **σ must be right.** An underestimated σ produces spurious blocks; an
@@ -175,12 +175,11 @@ step takes about 25 min; `fit` and `check` take seconds.
 - `Polynomial._eval_basis` modifies `tstop` in place.
 - The bounds of the buffer around the signal are slightly asymmetric.
 
-## Open points for reviewers
+## Decisions
 
-- **Truncation:** keep automatic detection, or ask the user to state it
-  (e.g. `truncated='end'`)?
-- **`IndexError` fix:** keep the fix for `signal_range` beyond the edges, or
-  revert it?
+- **Truncation:** declared by the user (`truncated='start'|'end'`), not
+  detected automatically.
+- **`IndexError` fix:** kept.
 - **COSI:** the COSI pipelines will import these classes directly from
   gdt-core instead of the copy in bc-tools.
 

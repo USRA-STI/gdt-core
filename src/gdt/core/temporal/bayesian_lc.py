@@ -25,14 +25,14 @@ _NEW_ARGS_DEFAULTS = {'max_order': 2,
                       'min_bkg_side': None,
                       'min_significance': None,
                       'trigger_time': None,
-                      'allow_truncated': False,
-                      'truncation_significance': 5.,
+                      'truncated': None,
                       'signal_poisson': True,
                       'refit_sigma': False}
 
-# Minimum BIC improvement required to consider the signal truncated
-# (strong evidence, Kass & Raftery 1995)
-_TRUNCATION_BIC_MARGIN = 10.
+# If the signal is declared truncated, warn when the edge Bayesian block is
+# less significant than this (number of sigmas) with respect to the
+# extrapolated background
+_TRUNCATION_WARNING_SIGNIFICANCE = 3.
 
 
 class _NoSignalError(RuntimeError):
@@ -210,8 +210,7 @@ class BayesianBlocksLightcurve:
                                 min_bkg_side = None,
                                 min_significance = None,
                                 trigger_time = None,
-                                allow_truncated = False,
-                                truncation_significance = 5.,
+                                truncated = None,
                                 signal_poisson = True,
                                 refit_sigma = False):
 
@@ -240,27 +239,16 @@ class BayesianBlocksLightcurve:
                 discarded by ``min_significance``, the one closest to the trigger is
                 kept. A warning is issued if the signal range does not contain
                 the trigger time.
-            allow_truncated (bool): Allow the signal to extend beyond the beginning or
-                the end of the light curve. Otherwise, the first and last Bayesian blocks
-                are always considered background. If True, the algorithm also runs
-                assuming that the signal is truncated at the start or at the end,
-                fitting the background only on the opposite side (order <= 1), and
-                keeps the hypothesis with the lowest Bayesian information criterion (BIC).
-                Since a truncated signal can be degenerate with a curved background,
-                a truncated hypothesis needs a BIC lower by at least 10 (strong evidence),
-                and the edge block must be more
-                significant than ``truncation_significance`` with respect to the
-                extrapolated background. If the signal is truncated, the durations
-                are lower limits. See ``contained``.
-
-                .. warning::
-                   A truncated signal is degenerate with a background that changes
-                   on the truncated side, so the detection is only reliable if the
-                   background is well described by a polynomial of order <= 1
-                   (``max_order = 1``). With higher orders, a short background
-                   interval on the truncated side lets the polynomial absorb
-                   the signal, and the signal is considered contained.
-            truncation_significance (float): See ``allow_truncated``.
+            truncated (str): Optional. ``'start'`` or ``'end'`` if the signal is
+                known to extend beyond the start or the end of the light curve.
+                By default (None) the signal is assumed to be fully contained:
+                the first and last Bayesian blocks are always background.
+                If truncated, the signal range extends to that edge, and the
+                background is fitted only on the opposite side and extrapolated
+                (polynomial order <= 1). The durations are then lower limits.
+                A warning is issued if the edge Bayesian block is less than
+                3 sigma above the extrapolated background, since the signal
+                might not be truncated. See ``contained`` and ``truncated``.
             signal_poisson (bool): Gaussian likelihood only. Add the Poisson variance
                 of the signal counts, estimated from the Bayesian blocks of the
                 previous iteration, to the Gaussian background variance.
@@ -282,13 +270,18 @@ class BayesianBlocksLightcurve:
                     'min_bkg_side':min_bkg_side,
                     'min_significance':min_significance,
                     'trigger_time':trigger_time,
-                    'allow_truncated':allow_truncated,
-                    'truncation_significance':truncation_significance,
+                    'truncated':truncated,
                     'signal_poisson':signal_poisson,
                     'refit_sigma':refit_sigma}
 
         self._bb_args.update({key:value for key,value in new_args.items()
                               if value != _NEW_ARGS_DEFAULTS[key]})
+
+        if truncated not in (None, 'start', 'end'):
+            raise ValueError("truncated must be None, 'start' or 'end'")
+
+        # (truncated at start, truncated at end)
+        truncated = (truncated == 'start', truncated == 'end')
 
         # Standarize input
         lc = self.lightcurve
@@ -304,11 +297,17 @@ class BayesianBlocksLightcurve:
             bkg_times = [(lc.range[0], signal_range[0]),
                          (signal_range[-1], lc.range[-1])]
 
+            # If truncated, only the background on the opposite side
+            if truncated[0]:
+                bkg_times = bkg_times[1:]
+            elif truncated[1]:
+                bkg_times = bkg_times[:1]
+
             # The initial guess might extend beyond the light curve
             bkg_times = [(ti, tf) for ti, tf in bkg_times if tf > ti]
 
             if len(bkg_times) == 0:
-                raise ValueError("signal_range covers the whole light curve")
+                raise ValueError("signal_range leaves no background in the light curve")
 
         iter_args = dict(p0 = p0,
                          buffer_blocks = buffer_blocks,
@@ -320,71 +319,35 @@ class BayesianBlocksLightcurve:
                          signal_poisson = signal_poisson,
                          refit_sigma = refit_sigma)
 
-        # Hypotheses: (truncated at start, truncated at end)
-        hypotheses = [(False, False)]
-
-        if allow_truncated:
-            hypotheses += [(False, True), (True, False)]
-
-        results = []
         failed_state = None
 
-        for truncated in hypotheses:
+        try:
+            state = self._iterate(bkg_times, truncated, signal_range, **iter_args)
+        except _NoSignalError as e:
+            failed_state = e.state
 
-            if not any(truncated):
-                init_bkg_times = bkg_times
-            elif truncated[1]:
-                # Only the background before the signal
-                init_bkg_times = [bkg_times[0]]
-            else:
-                # Only the background after the signal
-                init_bkg_times = [bkg_times[-1]]
-
-            try:
-                results += [self._iterate(init_bkg_times, truncated, signal_range, **iter_args)]
-            except _NoSignalError as e:
-                if failed_state is None:
-                    failed_state = e.state
-            except (RuntimeError, ValueError, IndexError, np.linalg.LinAlgError) as e:
-                if not any(truncated):
-                    raise
-                # A truncated hypothesis that cannot be evaluated is just discarded
-                logger.debug(f"Truncated hypothesis {truncated} failed: {e!r}")
-
-        # Select hypothesis
-        candidates = [res for res in results
-                      if not any(res['truncated']) or
-                      self._edge_significance(res) > truncation_significance]
-
-        if len(candidates) == 0:
-
-            if failed_state is None:
-                # Only truncated hypotheses converged, but not significant
-                failed_state = results[0]
+        if failed_state is not None:
 
             self._set_state(failed_state)
 
             raise RuntimeError("Could not identify signal. Try with a different "
                                "false positive rate or signal range initial guess.")
 
-        best = candidates[0]
-
-        if len(candidates) > 1:
-            # A truncated signal can be degenerate with a curved background.
-            # Prefer the contained hypothesis unless there is strong evidence
-            # against it.
-            bic = [self._bic(res) + (0 if any(res['truncated']) else -_TRUNCATION_BIC_MARGIN)
-                   for res in candidates]
-            best = candidates[np.argmin(bic)]
-
         # Cache
-        self._set_state(best)
+        self._set_state(state)
 
-        signal_range = best['signal_range']
+        signal_range = state['signal_range']
 
-        if not self.contained:
-            logger.warning("The signal is not fully contained in the light curve. "
-                           "Durations are lower limits.")
+        if any(truncated):
+            edge_significance = self._edge_significance(state)
+
+            logger.info(f"Significance of the edge block of the truncated signal: "
+                        f"{edge_significance:.1f} sigma. Durations are lower limits.")
+
+            if edge_significance < _TRUNCATION_WARNING_SIGNIFICANCE:
+                logger.warning(f"The edge Bayesian block is only {edge_significance:.1f} "
+                               "sigma above the extrapolated background: "
+                               "the signal might not be truncated.")
 
         if (trigger_time is not None and
             not (signal_range[0] <= trigger_time <= signal_range[1])):
@@ -723,63 +686,6 @@ class BayesianBlocksLightcurve:
 
         return significance
 
-    def _bkg_mask(self, bkg_times):
-        """
-        Light curve bins with exposure within the given time ranges
-        """
-        lc = self.lightcurve
-        mask = np.zeros(lc.size, dtype = bool)
-        for ti, tf in bkg_times:
-            mask |= (lc.lo_edges < tf) & (lc.hi_edges > ti)
-        return mask & (lc.exposure > 0)
-
-    def _bic(self, state):
-        """
-        Bayesian information criterion of the model described by a hypothesis:
-        the background polynomial, with no excess in the background time ranges,
-        plus a constant excess rate for each Bayesian block (or part of a block)
-        outside of them.
-
-        The same variance is used for all hypotheses: the input uncertainties
-        for the Gaussian likelihood, and the observed counts for the Poisson one.
-        """
-
-        lc = self.lightcurve
-
-        if self._likelihood == 'gaussian':
-            variance = np.asarray(lc.count_uncertainty, dtype = float)**2
-        else:
-            variance = np.clip(lc.counts, 1, None).astype(float)
-
-        valid = lc.exposure > 0
-        excess_mask = ~self._bkg_mask(state['bkg_times']) & valid
-
-        bkg_counts = state['bkg_counts']
-        model = bkg_counts.copy()
-
-        nblocks = 0
-
-        for start, stop in zip(state['bb_index'][:-1], state['bb_index'][1:]):
-
-            bins = np.arange(start, stop)
-            bins = bins[excess_mask[bins]]
-
-            if bins.size == 0:
-                continue
-
-            nblocks += 1
-
-            exposure = lc.exposure[bins]
-            excess_rate = (np.sum((lc.counts[bins] - bkg_counts[bins]) * exposure / variance[bins]) /
-                           np.sum(exposure**2 / variance[bins]))
-            model[bins] += excess_rate * exposure
-
-        chisq = np.sum((lc.counts[valid] - model[valid])**2 / variance[valid])
-
-        nparams = state['order'] + 1 + nblocks
-
-        return chisq + nparams * np.log(np.sum(valid))
-
     def _edge_significance(self, state):
         """
         Significance of the edge Bayesian block on the truncated side, with respect
@@ -980,7 +886,8 @@ class BayesianBlocksLightcurve:
     def contained(self):
         """
         Whether the signal is fully contained in the light curve. It can only be
-        False if ``allow_truncated = True`` was used. If False, the durations
+        False if ``truncated`` was passed to ``compute_bayesian_blocks()``.
+        If False, the durations
         are lower limits.
 
         Return:

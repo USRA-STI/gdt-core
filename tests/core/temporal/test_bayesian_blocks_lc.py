@@ -155,25 +155,50 @@ class TestBayesianBlocksLightcurveGaussian(unittest.TestCase):
         self.assertLess(err[0], 0)
         self.assertGreater(err[1], 0)
 
-    def test_truncated(self):
-        # Signal still bright at the end of the light curve. The detection
-        # requires a background of order <= 1 (see allow_truncated)
+    def test_truncated_end(self):
+        # Signal still bright at the end of the light curve
         for seed in range(3):
             for refit_sigma in (False, True):
-                bb, _ = self.get_bb(seed, signal='truncated', allow_truncated=True,
-                                    trigger_time=0., max_order=1,
-                                    refit_sigma=refit_sigma)
+                with self.assertNoLogs('gdt.core.temporal.bayesian_lc', 'WARNING'):
+                    bb, _ = self.get_bb(seed, signal='truncated', truncated='end',
+                                        refit_sigma=refit_sigma)
                 self.assertFalse(bb.contained)
                 self.assertEqual(bb.truncated, (False, True))
                 self.assertEqual(bb.signal_range.tstop, 30.)
                 self.assertLess(abs(bb.signal_range.tstart), 1.)
+                self.assertEqual(bb._bb_args['truncated'], 'end')
 
-        # Contained signals are not flagged as truncated
-        for seed in range(3):
-            for max_order in (1, 2):
-                bb, _ = self.get_bb(seed, signal='short', allow_truncated=True,
-                                    max_order=max_order)
-                self.assertTrue(bb.contained)
+                # Background fitted only before the signal
+                self.assertTrue(all(tr.tstop <= bb.signal_range.tstart for tr in bb.bkg_times))
+
+    def test_truncated_start(self):
+        # Same light curve reversed in time: signal before the start
+        lc, _ = gaussian_grb_lc(0, 'truncated')
+        sigma = estimate_gaussian_uncertainty(lc, 'mad')
+        lc = TimeBins(lc.counts[::-1], lc.lo_edges, lc.hi_edges, lc.exposure,
+                      count_uncerts=sigma[::-1])
+        bb = BayesianBlocksLightcurve(lc, likelihood='gaussian')
+        bb.compute_bayesian_blocks(truncated='start', signal_range=(-30, 1))
+        self.assertEqual(bb.truncated, (True, False))
+        self.assertEqual(bb.signal_range.tstart, -30.)
+        self.assertLess(abs(bb.signal_range.tstop), 1.)
+        self.assertTrue(all(tr.tstart >= bb.signal_range.tstop for tr in bb.bkg_times))
+
+    def test_truncated_warning(self):
+        # A contained signal declared as truncated: the edge block is not significant
+        with self.assertLogs('gdt.core.temporal.bayesian_lc', 'WARNING') as logs:
+            bb, _ = self.get_bb(0, signal='short', truncated='end',
+                                signal_range=(-1, 10))
+        self.assertTrue(any('might not be truncated' in msg for msg in logs.output))
+        self.assertEqual(bb.signal_range.tstop, 30.)
+
+    def test_truncated_invalid(self):
+        with self.assertRaises(ValueError):
+            self.get_bb(0, truncated='both')
+
+        # No background left on the opposite side
+        with self.assertRaises(ValueError):
+            self.get_bb(0, truncated='end', signal_range=(-40, 1))
 
     def test_not_truncated_by_default(self):
         bb, _ = self.get_bb(0, signal='truncated', trigger_time=0.)
