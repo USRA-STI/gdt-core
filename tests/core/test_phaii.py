@@ -26,16 +26,13 @@
 # implied. See the License for the specific language governing permissions and limitations under the
 # License.
 #
-import os
 import unittest
 from gdt.core.data_primitives import TimeEnergyBins, Gti, Ebounds, TimeBins, \
                                      TimeChannelBins, ChannelBins, EnergyBins
-from gdt.core.headers import FileHeaders
 from gdt.core.phaii import Phaii
 from gdt.core.pha import Pha
 from gdt.core.binning.binned import combine_by_factor
 
-this_dir = os.path.dirname(__file__)
 
 class TestPhaii(unittest.TestCase):
     

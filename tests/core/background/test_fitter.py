@@ -23,6 +23,9 @@
 #     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 import os
+import shutil
+import tempfile
+
 import numpy as np
 import unittest
 
@@ -33,33 +36,38 @@ from gdt.core.background.fitter import BackgroundFitter
 from gdt.core.background.binned import Polynomial
 from gdt.core.background.unbinned import NaivePoisson
 
-this_dir = os.path.dirname(__file__)
 
 class TestBinnedFitter(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls.temp_dir = tempfile.mkdtemp(prefix='test_binned_fitter_')
+
         counts = [[ 0,  0,  2,  1,  2,  0,  0,  0],
                   [ 3, 16, 10, 13, 14,  4,  3,  3],
                   [ 3, 23, 26, 13,  8,  8,  5,  5],
                   [ 4, 21, 19, 16, 13,  2,  3,  4],
                   [ 4, 20, 17, 11, 15,  2,  1,  5],
                   [ 6, 20, 19, 11, 11,  1,  4,  4]]
-        tstart = [0.0000, 0.0039, 0.0640, 0.1280, 0.1920, 0.2560]          
+        tstart = [0.0000, 0.0039, 0.0640, 0.1280, 0.1920, 0.2560]
         tstop = [0.0039, 0.0640, 0.1280, 0.1920, 0.2560, 0.320]
         exposure = [0.0038, 0.0598, 0.0638, 0.0638, 0.0638, 0.0638]
         emin = [4.323754, 11.464164, 26.22962, 49.60019, 101.016815,
                 290.46063, 538.1436, 997.2431]
         emax = [11.464164, 26.22962, 49.60019, 101.016815, 290.46063,
                 538.1436, 997.2431, 2000.]
-         
+
         data = TimeEnergyBins(counts, tstart, tstop, exposure, emin, emax)
         gti = Gti.from_list([(0.0000, 0.320)])
         cls.phaii = Phaii.from_data(data, gti=gti, trigger_time=356223561.133346)
-        
+
         cls.fitter = BackgroundFitter.from_phaii(cls.phaii, Polynomial)
         cls.fitter.fit(order=1)
-    
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.temp_dir, ignore_errors=True)
+
     def test_dof(self):
         self.assertEqual(self.fitter.dof.size, 8)
 
@@ -74,7 +82,7 @@ class TestBinnedFitter(unittest.TestCase):
 
     def test_statistic(self):
         self.assertEqual(self.fitter.statistic.size, 8)
-    
+
     def test_statistic_name(self):
         self.assertEqual(self.fitter.statistic_name, 'chisq')
 
@@ -82,7 +90,7 @@ class TestBinnedFitter(unittest.TestCase):
         self.assertEqual(self.fitter.type, 'binned')
 
     def test_interpolate_bins(self):
-        rates = self.fitter.interpolate_bins(self.phaii.data.tstart, 
+        rates = self.fitter.interpolate_bins(self.phaii.data.tstart,
                                              self.phaii.data.tstop)
         self.assertTupleEqual(rates.size, (6, 8))
 
@@ -95,7 +103,7 @@ class TestBinnedFitter(unittest.TestCase):
         rates_unscaled = self.fitter.interpolate_bins(tstart, tstop, scale=False)
         # the scaled bkgd rate                                       
         rates_scaled = self.fitter.interpolate_bins(tstart, tstop, scale=True)
-        
+
         # compare the exposures
         self.assertNotEqual(rates_unscaled.exposure[0], rates_scaled.exposure[0])
         # check that the scaled exposure equals the expected exposure
@@ -103,35 +111,35 @@ class TestBinnedFitter(unittest.TestCase):
 
     def test_write(self):
 
-        filepath = os.path.join(this_dir, 'test.bak')
+        filepath = os.path.join(self.temp_dir, 'test.bak')
 
         rates = self.fitter.interpolate_bins(self.phaii.data.tstart,
                                              self.phaii.data.tstop)
         bak = rates.to_bak(time_range=(0, 1))
-        bak.write(directory=this_dir, filename=os.path.basename(filepath), overwrite=True)
+        bak.write(directory=self.temp_dir, filename=os.path.basename(filepath), overwrite=True)
 
         self.assertTrue(os.path.exists(filepath))
         os.remove(filepath)
-    
+
     def test_single_channel(self):
         # unit test to confirm fitter.interpolate does not raise an exception
         # when interpolating the background for single-channel data
         phaii = self.phaii.slice_energy((12.0, 15.0))
         fitter = BackgroundFitter.from_phaii(phaii, Polynomial)
         fitter.fit(order=1)
-        rates = fitter.interpolate_bins(phaii.data.tstart, 
+        rates = fitter.interpolate_bins(phaii.data.tstart,
                                              phaii.data.tstop)
-            
+
     def test_errors(self):
         with self.assertRaises(TypeError):
             BackgroundFitter.from_phaii(0.0, Polynomial)
-        
+
         with self.assertRaises(NameError):
             BackgroundFitter.from_phaii(self.phaii, UndefinedClass)
-        
+
         with self.assertRaises(NotImplementedError):
             BackgroundFitter.from_phaii(self.phaii, Phaii)
-        
+
         with self.assertRaises(TypeError):
             BackgroundFitter.from_phaii(self.phaii, Polynomial, time_ranges=0.0)
 
@@ -146,18 +154,18 @@ class TestBinnedFitterUncalibrated(unittest.TestCase):
                   [ 4, 21, 19, 16, 13,  2,  3,  4],
                   [ 4, 20, 17, 11, 15,  2,  1,  5],
                   [ 6, 20, 19, 11, 11,  1,  4,  4]]
-        tstart = [0.0000, 0.0039, 0.0640, 0.1280, 0.1920, 0.2560]          
+        tstart = [0.0000, 0.0039, 0.0640, 0.1280, 0.1920, 0.2560]
         tstop = [0.0039, 0.0640, 0.1280, 0.1920, 0.2560, 0.320]
         exposure = [0.0038, 0.0598, 0.0638, 0.0638, 0.0638, 0.0638]
         chan_nums=[0, 1, 2, 3, 4, 5, 6, 7]
-         
+
         data = TimeChannelBins(counts, tstart, tstop, exposure, chan_nums)
         gti = Gti.from_list([(0.0000, 0.320)])
         cls.phaii = Phaii.from_data(data, gti=gti, trigger_time=356223561.133346)
-        
+
         cls.fitter = BackgroundFitter.from_phaii(cls.phaii, Polynomial)
         cls.fitter.fit(order=1)
-    
+
     def test_dof(self):
         self.assertEqual(self.fitter.dof.size, 8)
 
@@ -172,7 +180,7 @@ class TestBinnedFitterUncalibrated(unittest.TestCase):
 
     def test_statistic(self):
         self.assertEqual(self.fitter.statistic.size, 8)
-    
+
     def test_statistic_name(self):
         self.assertEqual(self.fitter.statistic_name, 'chisq')
 
@@ -180,7 +188,7 @@ class TestBinnedFitterUncalibrated(unittest.TestCase):
         self.assertEqual(self.fitter.type, 'binned')
 
     def test_interpolate_bins(self):
-        rates = self.fitter.interpolate_bins(self.phaii.data.tstart, 
+        rates = self.fitter.interpolate_bins(self.phaii.data.tstart,
                                              self.phaii.data.tstop)
         self.assertTupleEqual(rates.size, (6, 8))
 
@@ -193,33 +201,33 @@ class TestBinnedFitterUncalibrated(unittest.TestCase):
     def test_errors(self):
         with self.assertRaises(TypeError):
             BackgroundFitter.from_phaii(0.0, Polynomial)
-        
+
         with self.assertRaises(NameError):
             BackgroundFitter.from_phaii(self.phaii, UndefinedClass)
-        
+
         with self.assertRaises(NotImplementedError):
             BackgroundFitter.from_phaii(self.phaii, Phaii)
-        
+
         with self.assertRaises(TypeError):
             BackgroundFitter.from_phaii(self.phaii, Polynomial, time_ranges=0.0)
 
 
 class TestUnbinnedFitter(unittest.TestCase):
-    
+
     @classmethod
     def setUpClass(cls):
-        times = [0.706, 1.640, 3.185, 3.512, 5.540, 
+        times = [0.706, 1.640, 3.185, 3.512, 5.540,
                  7.790, 9.602, 9.726, 10.45, 10.61]
         chans = [4, 1, 0, 4, 5, 0, 4, 0, 2, 0]
-        ebounds = Ebounds.from_bounds([10.0, 20.0, 40.0, 80.0, 160.0, 320.0], 
+        ebounds = Ebounds.from_bounds([10.0, 20.0, 40.0, 80.0, 160.0, 320.0],
                                       [20.0, 40.0, 80.0, 160.0, 320.0, 640.0])
         data = EventList(times=times, channels=chans, ebounds=ebounds)
         gti = Gti.from_list([(0.0000, 10.70)])
-        cls.tte = PhotonList.from_data(data, gti=gti, 
+        cls.tte = PhotonList.from_data(data, gti=gti,
                                        trigger_time=356223561.133346,
-                                       event_deadtime=0.001, 
+                                       event_deadtime=0.001,
                                        overflow_deadtime=0.1)
-        
+
         cls.fitter = BackgroundFitter.from_tte(cls.tte, NaivePoisson)
         cls.fitter.fit(window_width=1.0)
 
@@ -237,7 +245,7 @@ class TestUnbinnedFitter(unittest.TestCase):
 
     def test_statistic(self):
         self.assertIsNone(self.fitter.statistic)
-    
+
     def test_statistic_name(self):
         self.assertIsNone(self.fitter.statistic_name)
 
@@ -255,7 +263,7 @@ class TestUnbinnedFitter(unittest.TestCase):
         self.assertListEqual(list(rates[:, empty_channel]), [0.0, 0.0, 0.0, 0.0, 0.0])
 
     def test_interpolate_times(self):
-    
+
         # simulated Poisson rate of 1 count/sec
         times = np.random.exponential(1.0, size=100).cumsum()
         # random channel numbers
@@ -265,14 +273,14 @@ class TestUnbinnedFitter(unittest.TestCase):
                                       [20.0, 40.0, 80.0, 160.0, 320.0, 640.0])
         data = EventList(times=times, channels=chans, ebounds=ebounds)
         gti = Gti.from_list([(0.0000, 10.70)])
-        tte = PhotonList.from_data(data, gti=gti, 
+        tte = PhotonList.from_data(data, gti=gti,
                                    trigger_time=356223561.133346,
-                                   event_deadtime=0.001, 
+                                   event_deadtime=0.001,
                                    overflow_deadtime=0.1)
-                                   
+
         fitter = BackgroundFitter.from_tte(tte, NaivePoisson)
         fitter.fit(window_width=10.0)
-                                
+
         rates = fitter.interpolate_times(tte.data.times)
         self.assertTupleEqual(rates.size, (100, 6))
         self.assertListEqual(rates.tstart.tolist(), times.tolist())
@@ -296,17 +304,17 @@ class TestUnbinnedFitter(unittest.TestCase):
     def test_errors(self):
         with self.assertRaises(TypeError):
             BackgroundFitter.from_tte(0.0, NaivePoisson)
-        
+
         with self.assertRaises(NameError):
             BackgroundFitter.from_tte(self.tte, UndefinedClass)
-        
+
         with self.assertRaises(NotImplementedError):
             BackgroundFitter.from_tte(self.tte, PhotonList)
-        
+
         with self.assertRaises(TypeError):
             BackgroundFitter.from_tte(self.tte, Polynomial, time_ranges=0.0)
-     
-    
+
+
 if __name__ == '__main__':
     unittest.main()
       
