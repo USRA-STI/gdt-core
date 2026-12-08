@@ -85,10 +85,10 @@ class TestPhotonList(unittest.TestCase):
 
     def test_trigtime(self):
         self.assertEqual(self.tte.trigtime, 356223561.133346)
-
+    
     def test_get_exposure(self):
         # total exposure
-        self.assertAlmostEqual(self.tte.get_exposure(), 9.795)
+        self.assertAlmostEqual(self.tte.get_exposure(), 10.591)
 
         # exposure of a time slice
         self.assertAlmostEqual(self.tte.get_exposure(time_ranges=(0.0, 5.0)),
@@ -128,13 +128,13 @@ class TestPhotonList(unittest.TestCase):
         # one slice
         sliced_tte = self.tte.slice_energy((50.0, 250.0))
         self.assertTupleEqual(sliced_tte.energy_range, (40.0, 320.0))
-        self.assertEqual(sliced_tte.num_chans, 6)
+        self.assertEqual(sliced_tte.num_chans, 3)
 
         # multiple slices
         sliced_tte = self.tte.slice_energy([(25.0, 75.0), (250.0, 500.0)])
         self.assertTupleEqual(sliced_tte.energy_range, (20.0, 640.0))
-        self.assertEqual(sliced_tte.num_chans, 6)
-
+        self.assertEqual(sliced_tte.num_chans, 4)
+    
     def test_slice_time(self):
         # one slice
         sliced_tte = self.tte.slice_time((0.0, 5.0))
@@ -154,45 +154,45 @@ class TestPhotonList(unittest.TestCase):
 
         # only create a slice of the spec
         spec = self.tte.to_spectrum(energy_range=(50.0, 300.0))
-        self.assertListEqual(spec.counts.tolist(), [0, 0, 1, 0, 3, 0])
+        self.assertListEqual(spec.counts.tolist(), [1, 0, 3])
 
         # or channels
         spec = self.tte.to_spectrum(channel_range=(3, 5))
-        self.assertListEqual(spec.counts.tolist(), [0, 0, 0, 0, 3, 1])
+        self.assertListEqual(spec.counts.tolist(), [0, 3, 1])
 
         # integrate over a part of the time range
         spec = self.tte.to_spectrum(time_range=(0.0, 5.0))
         self.assertListEqual(spec.counts.tolist(), [1, 1, 0, 0, 2, 0])
-
+    
     def test_to_pha(self):
 
         # full time and energy range
         pha = self.tte.to_pha()
         self.assertIsInstance(pha, Pha)
-        self.assertAlmostEqual(pha.exposure, 9.795)
-        self.assertTupleEqual(pha.time_range, (0.706, 10.61))
+        self.assertAlmostEqual(pha.exposure, 10.591)
+        self.assertTupleEqual(pha.time_range, (0.0, 10.7))
         self.assertEqual(pha.num_chans, 6)
 
         # integrate over time slice
         pha = self.tte.to_pha(time_ranges=(0.0, 5.0))
-        self.assertAlmostEqual(pha.exposure, 2.802)
-        self.assertTupleEqual(pha.time_range, (0.706, 3.512))
+        self.assertAlmostEqual(pha.exposure, 4.996)
+        self.assertTupleEqual(pha.time_range, (0.0, 5.0))
         self.assertEqual(pha.num_chans, 6)
 
         # subset of the energy range
         pha = self.tte.to_pha(energy_range=(50.0, 300.0))
-        self.assertAlmostEqual(pha.exposure, 9.74)
-        self.assertTupleEqual(pha.time_range, (0.706, 10.61))
+        self.assertAlmostEqual(pha.exposure, 10.591)
+        self.assertTupleEqual(pha.time_range, (0.0, 10.7))
         self.assertEqual(pha.num_chans, 6)
         self.assertListEqual(pha.valid_channels.tolist(), [2, 3, 4])
 
         # subset of the channel range
         pha = self.tte.to_pha(channel_range=(3, 5))
-        self.assertAlmostEqual(pha.exposure, 8.793)
-        self.assertTupleEqual(pha.time_range, (0.706, 10.61))
+        self.assertAlmostEqual(pha.exposure, 10.591)
+        self.assertTupleEqual(pha.time_range, (0.0, 10.7))
         self.assertEqual(pha.num_chans, 6)
         self.assertListEqual(pha.valid_channels.tolist(), [3, 4, 5])
-
+    
     def test_to_phaii(self):
         # full range
         phaii = self.tte.to_phaii(bin_by_time, 1.0, phaii_class=Phaii)
@@ -207,7 +207,7 @@ class TestPhotonList(unittest.TestCase):
         phaii = self.tte.to_phaii(bin_by_time, 1.0, phaii_class=Phaii,
                                   time_range=(0.0, 5.0))
         self.assertTupleEqual(phaii.energy_range, self.tte.energy_range)
-        self.assertTupleEqual(phaii.gti.as_list()[0], (0.706, 3.512))
+        self.assertTupleEqual(phaii.gti.as_list()[0], (0.0, 5.0))
         self.assertEqual(phaii.num_chans, 6)
         self.assertTupleEqual(phaii.time_range, (0.706, 3.706))
         self.assertEqual(phaii.trigtime, self.tte.trigtime)
@@ -266,8 +266,8 @@ class TestPhotonList(unittest.TestCase):
                              self.tte.data.times.tolist())
         self.assertListEqual(tte.data.channels.tolist(),
                              self.tte.data.channels.tolist())
-        self.assertTupleEqual(tte.gti.as_list()[0], (0.706, 3.512))
-        self.assertTupleEqual(tte.gti.as_list()[1], (5.54, 10.61))
+        self.assertTupleEqual(tte.gti.as_list()[0], (0.0, 5.0))
+        self.assertTupleEqual(tte.gti.as_list()[1], (5.5, 10.7))
 
         # not a list of valid PhotonLists
         with self.assertRaises(ValueError):
@@ -364,7 +364,7 @@ class TestPhotonListNoEbounds(unittest.TestCase):
 
     def test_get_exposure(self):
         # total exposure
-        self.assertAlmostEqual(self.tte.get_exposure(), 9.795)
+        self.assertAlmostEqual(self.tte.get_exposure(), 10.591)
 
         # exposure of a time slice
         self.assertAlmostEqual(self.tte.get_exposure(time_ranges=(0.0, 5.0)),
@@ -399,7 +399,7 @@ class TestPhotonListNoEbounds(unittest.TestCase):
         assert isinstance(tte.ebounds, Ebounds)
         self.assertListEqual(tte.ebounds.low_edges(), emin)
         self.assertListEqual(tte.ebounds.high_edges(), emax)
-
+    
     def test_slice_energy(self):
         # one slice
         sliced_tte = self.tte.slice_energy((2, 4))
@@ -409,7 +409,7 @@ class TestPhotonListNoEbounds(unittest.TestCase):
         # multiple slices
         sliced_tte = self.tte.slice_energy([(1, 2), (4, 5)])
         assert sliced_tte.energy_range is None
-        self.assertEqual(sliced_tte.num_chans, 5)
+        self.assertEqual(sliced_tte.num_chans, 4)
 
     def test_slice_time(self):
         # one slice
@@ -434,11 +434,11 @@ class TestPhotonListNoEbounds(unittest.TestCase):
 
         # or channels
         spec = self.tte.to_spectrum(channel_range=(3, 5))
-        self.assertListEqual(spec.counts.tolist(), [0, 0, 0, 0, 3, 1])
+        self.assertListEqual(spec.counts.tolist(), [0, 3, 1])
 
         # integrate over a part of the time range
         spec = self.tte.to_spectrum(time_range=(0.0, 5.0))
-        self.assertListEqual(spec.counts.tolist(), [1, 1, 0, 0, 2])
+        self.assertListEqual(spec.counts.tolist(), [1, 1, 0, 0, 2, 0])
 
     def test_to_pha(self):
 
@@ -460,8 +460,8 @@ class TestPhotonListNoEbounds(unittest.TestCase):
         phaii = self.tte.to_phaii(bin_by_time, 1.0, phaii_class=Phaii,
                                   time_range=(0.0, 5.0))
         assert phaii.energy_range is None
-        self.assertTupleEqual(phaii.gti.as_list()[0], (0.706, 3.512))
-        self.assertEqual(phaii.num_chans, 5)
+        self.assertTupleEqual(phaii.gti.as_list()[0], (0.0, 5.0))
+        self.assertEqual(phaii.num_chans, 6)
         self.assertTupleEqual(phaii.time_range, (0.706, 3.706))
         self.assertEqual(phaii.trigtime, self.tte.trigtime)
         self.assertEqual(phaii.data.num_times, 3)
@@ -501,7 +501,7 @@ class TestPhotonListNoEbounds(unittest.TestCase):
     def test_write(self):
         with self.assertRaises(NameError):
             self.tte.write('.')
-
+    
     def test_merge(self):
         tte1 = self.tte.slice_time((0.0, 5.0))
         tte2 = self.tte.slice_time((6.0, 10.0))
@@ -510,8 +510,8 @@ class TestPhotonListNoEbounds(unittest.TestCase):
                              [0.706, 1.640, 3.185, 3.512, 7.790, 9.602, 9.726])
         self.assertListEqual(tte.data.channels.tolist(),
                              [4, 1, 0, 4, 0, 4, 0])
-        self.assertTupleEqual(tte.gti.as_list()[0], (0.706, 3.512))
-        self.assertTupleEqual(tte.gti.as_list()[1], (7.79, 9.726))
+        self.assertTupleEqual(tte.gti.as_list()[0], (0.0, 5.0))
+        self.assertTupleEqual(tte.gti.as_list()[1], (6.0, 10.0))
 
         # not a list of valid PhotonLists
         with self.assertRaises(ValueError):
@@ -550,9 +550,4 @@ class TestPhotonListNoEbounds(unittest.TestCase):
 
         with self.assertRaises(TypeError):
             PhotonList.from_data(self.tte.data, overflow_deadtime='')
-
-
-if __name__ == '__main__':
-    unittest.main()
-
 

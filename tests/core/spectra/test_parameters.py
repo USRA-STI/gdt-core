@@ -37,7 +37,7 @@ class TestPhotonFlux(unittest.TestCase):
         self.assertEqual(self.pflux.name, 'Photon Flux')
 
     def test_support(self):
-        self.assertTupleEqual(self.pflux.support, (0.0, np.inf))
+        self.assertTupleEqual(self.pflux.support.as_tuple(), (0.0, np.inf))
 
     def test_uncertainty(self):
         self.assertTupleEqual(self.pflux.uncertainty, (0.1, 0.2))
@@ -61,7 +61,7 @@ class TestPhotonFluence(unittest.TestCase):
         self.assertEqual(self.pfluence.name, 'Photon Fluence')
 
     def test_support(self):
-        self.assertTupleEqual(self.pfluence.support, (0.0, np.inf))
+        self.assertTupleEqual(self.pfluence.support.as_tuple(), (0.0, np.inf))
 
     def test_uncertainty(self):
         self.assertTupleEqual(self.pfluence.uncertainty, (0.4, 0.8))
@@ -85,7 +85,7 @@ class TestEnergyFlux(unittest.TestCase):
         self.assertEqual(self.eflux.name, 'Energy Flux')
 
     def test_support(self):
-        self.assertTupleEqual(self.eflux.support, (0.0, np.inf))
+        self.assertTupleEqual(self.eflux.support.as_tuple(), (0.0, np.inf))
 
     def test_uncertainty(self):
         self.assertTupleEqual(self.eflux.uncertainty, (1e-8, 2e-8))
@@ -109,7 +109,7 @@ class TestEnergyFluence(unittest.TestCase):
         self.assertEqual(self.efluence.name, 'Energy Fluence')
 
     def test_support(self):
-        self.assertTupleEqual(self.efluence.support, (0.0, np.inf))
+        self.assertTupleEqual(self.efluence.support.as_tuple(), (0.0, np.inf))
 
     def test_uncertainty(self):
         self.assertTupleEqual(self.efluence.uncertainty, (4e-8, 8e-8))

@@ -95,7 +95,7 @@ class TestTteBackgroundSimulator(TestCase):
 
     def test_set_background(self):
         bkgd = create_bkgd()
-        bkgd._rates = bkgd._rates/2.0
+        bkgd._counts = bkgd._counts/2.0
 
         self.sim.set_background(bkgd, 'Gaussian')        
         ev = self.sim.simulate(0.0, 10.0)

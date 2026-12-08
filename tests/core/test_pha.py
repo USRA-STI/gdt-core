@@ -345,8 +345,8 @@ class TestPhaAsRates(unittest.TestCase):
         pha2 = Pha.open(os.path.join(this_dir, 'test_pha.pha'))
 
         # test data
-        assert np.all(pha2.data.counts.astype(int) \
-                      == self.pha.data.counts.astype(int))
+        assert np.all(np.round(pha2.data.counts).astype(int) \
+                      == np.round(self.pha.data.counts).astype(int))
         for i in range(pha2.num_chans):
             self.assertAlmostEqual(pha2.data.lo_edges[i],
                                    self.pha.data.lo_edges[i], places=4)

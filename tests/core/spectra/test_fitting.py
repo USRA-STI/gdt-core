@@ -330,7 +330,7 @@ class TestSpectralFitterOne(unittest.TestCase):
         spec = self.fitter.model_count_spectrum()[0]
         self.assertListEqual(spec.lo_edges.tolist(), self.pha.data.lo_edges.tolist())
         self.assertListEqual(spec.lo_edges.tolist(), self.pha.data.lo_edges.tolist())
-        self.assertListEqual(spec.exposure.tolist(), self.pha.data.exposure.tolist())
+        self.assertEqual(spec.exposure, self.pha.data.exposure)
 
         test_vals = [215, 282, 194, 19]
         for i in range(4):
@@ -560,7 +560,7 @@ class TestSpectralFitterTwo(unittest.TestCase):
         spec = self.fitter.model_count_spectrum()
         self.assertListEqual(spec[0].lo_edges.tolist(), self.pha1.data.lo_edges.tolist())
         self.assertListEqual(spec[0].lo_edges.tolist(), self.pha1.data.lo_edges.tolist())
-        self.assertListEqual(spec[0].exposure.tolist(), self.pha1.data.exposure.tolist())
+        self.assertEqual(spec[0].exposure, self.pha1.data.exposure)
 
         test_vals = [222, 289, 197, 19]
         for i in range(4):
@@ -568,7 +568,7 @@ class TestSpectralFitterTwo(unittest.TestCase):
 
         self.assertListEqual(spec[1].lo_edges.tolist(), self.pha2.data.lo_edges.tolist())
         self.assertListEqual(spec[1].lo_edges.tolist(), self.pha2.data.lo_edges.tolist())
-        self.assertListEqual(spec[1].exposure.tolist(), self.pha2.data.exposure.tolist())
+        self.assertEqual(spec[1].exposure, self.pha2.data.exposure)
 
         test_vals = [222, 289, 197, 19]
         for i in range(4):

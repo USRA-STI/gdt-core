@@ -55,5 +55,5 @@ data_path.mkdir(parents=True, exist_ok=True)
 _src = _gdt_data / 'specfit.npz'
 _dest = data_path / 'specfit.npz'
 
-if not _dest.exists():
+if not _dest.exists() or (_src.stat() != _dest.stat()):
     shutil.copyfile(_src, _dest)
