@@ -152,3 +152,36 @@ To compile the documentation, use the following commands:
    cd gdt-core/docs
    make html
 
+Testing against multiple versions of Python with uv and tox
+-----------------------------------------------------------
+
+It is recommended that you use uv to manage your development environment for gdt-core. Install uv using these
+`Installation methods <https://docs.astral.sh/uv/getting-started/installation/>`_.
+
+Once installed, you can install all the required packages with:
+
+.. code-block:: sh
+
+    cd gdt-core
+    uv sync
+    source .venv/bin/activate
+
+You can use tox to test against multiple versions of Python 3.11 through 3.15. Install tox with uv with the following
+commands:
+
+.. code-block:: sh
+
+    uv tool install tox --with tox-uv
+
+Afterwards, you are able to perform the test in sequential order with:
+
+.. code-block:: sh
+
+    tox
+
+or in parallel with `tox p`
+
+.. code-block:: sh
+
+    tox p
+
