@@ -1,0 +1,3 @@
+[submodule ".external/gamma-ray-targeted-search"]
+	path = .external/gamma-ray-targeted-search
+	url = https://github.com/USRA-STI/gamma-ray-targeted-search.git

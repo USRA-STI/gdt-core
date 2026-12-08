@@ -45,6 +45,41 @@ in measured channels. Their optional channel masks describe those groups.
 Reading pre-folded templates
 ----------------------------
 
+For the published Fermi/GBM templates, use
+:meth:`~gdt.core.localization.SkyGridLocalLocTable.open_targeted_search`.
+It uses the reader and native sky grid from
+`gamma-ray-targeted-search <https://github.com/USRA-STI/gamma-ray-targeted-search>`_.
+The GDT checkout links to the tested version of that repository. To use
+this reader, install ``astro-gdt-fermi`` and run the following from the GDT
+checkout before starting Python or Jupyter:
+
+.. code-block:: bash
+
+    git submodule update --init .external/gamma-ray-targeted-search
+    export PYTHONPATH="$PWD/.external/gamma-ray-targeted-search${PYTHONPATH:+:$PYTHONPATH}"
+
+With a wheel installation, clone the linked repository at tag ``v1.1.0``
+and add that checkout directory to ``PYTHONPATH`` instead.
+
+Pass the extracted ``templates/GBM`` directory, a spacecraft frame, and the
+spectral template and detectors to select. The atmospheric and combined
+responses use the frame at the time of interest to locate Earth relative
+to the instrument. The worked example below shows how to obtain the files
+and frame.
+
+.. code-block:: python
+
+    from astropy import units as u
+    from gdt.core.localization import SkyGridLocalLocTable
+
+    table = SkyGridLocalLocTable.open_targeted_search(
+        "templates/GBM", component="combined", frame=frame,
+        detectors=["n0", "n1"], template_index=1, template_name="normal",
+        amplitude=1 * u.ph / (u.cm**2 * u.s),
+    )
+
+For other missions or standalone arrays, use
+:meth:`~gdt.core.localization.SkyGridLocalLocTable.from_npy` directly.
 Targeted-search NPY arrays use the axis order ``(template, direction, channel,
 detector)``. The file does not encode detector names, coordinates or the
 spectral parameters. Supply the detector indices within each file, the
