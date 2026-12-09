@@ -459,13 +459,18 @@ interpolation when weighting, too.
 Far-field response catalogs
 ===========================
 
-:class:`~gdt.core.response.InstrumentResponse` reads a HEALPix catalog in the
-HDF5 format produced by bc-tools and gdt-response-creator. Open the file in a
-context manager. Each detector has its own incident-energy and recorded-channel
-axes. Selecting a direction reads at most four pixel matrices from disk.
-Use :meth:`~gdt.core.response.InstrumentResponse.ebounds` to obtain the GDT
-:class:`~gdt.core.data_primitives.Ebounds` for a detector directly from the
-catalog metadata.
+A :class:`~gdt.core.response.ResponseMatrixGrid` holds the response matrices
+for every detector on a common spacecraft HEALPix grid. Each detector has its
+own incident-energy and measured-channel axes. Selecting one sky direction
+returns a |ResponseMatrix|. Folding a spectrum across the grid returns a
+:class:`~gdt.core.localization.HealpixLocalLocTable`.
+
+For an HDF5 catalog from bc-tools or gdt-response-creator, open an
+:class:`~gdt.core.response.instrument.InstrumentResponse` and use its
+``grid`` inside the context manager. Opening the catalog reads the metadata.
+A sky lookup reads at most four pixel matrices, and an all-sky fold reads
+batches of pixels. The extracted matrix, effective area, and folded table
+can all be used after the catalog closes.
 
 .. code-block:: python
 
@@ -473,23 +478,24 @@ catalog metadata.
     import numpy as np
     from astropy.coordinates import SkyCoord
     from gdt.core.coords import SpacecraftFrame
-    from gdt.core.response import InstrumentResponse
+    from gdt.core.response.instrument import InstrumentResponse
     from gdt.core.spectra.functions import PowerLaw
 
     direction = SkyCoord(az=25 * u.deg, el=60 * u.deg, frame=SpacecraftFrame())
     model = PowerLaw()
     params = [0.01, -2., 100.]  # differential normalization, index, pivot in keV
-    with InstrumentResponse.open("irf.h5") as irf:
-        detector = irf.detectors[0]
-        drm = irf.get_drm(detector, coords=direction)
-        area = irf.effective_area(detector, 100 * u.keV, coords=direction)
-        table = irf.fold_spectrum(model, params)
+    with InstrumentResponse.open("irf.h5") as catalog:
+        grid = catalog.grid
+        detector = grid.detectors[0]
+        drm = grid.get_drm(detector, coords=direction)
+        area = grid.effective_area(detector, 100 * u.keV, coords=direction)
+        table = grid.fold_spectrum(model, params)
 
         # Sum all measured channels of this detector into one localization group.
-        num_channels = irf.ebounds(detector).num_intervals
+        num_channels = grid.ebounds(detector).num_intervals
         groups = {detector: np.ones((1, num_channels), dtype=bool)}
         flux = model.integrate(params, (50., 300.)) * u.ph / (u.cm**2 * u.s)
-        grouped = irf.fold_spectrum(model, params, channel_masks=groups,
+        grouped = grid.fold_spectrum(model, params, channel_masks=groups,
                                     template_name="power law", amplitude=flux)
 
     channel_rates = table.get_rates(direction)[detector]  # one rate per channel
@@ -510,12 +516,12 @@ Detector live exposures enter when predicting counts with
 ``get_drm`` and ``read_drm`` return the standard GDT
 :class:`~gdt.core.data_primitives.ResponseMatrix` in cm². Supply ``pix=`` for
 a native pixel or ``coords=..., interp=False`` for the containing pixel. For
-the historical effective-area convention, ``irf.effective_area`` interpolates
+the historical effective-area convention, ``grid.effective_area`` interpolates
 area linearly in log energy between photon-bin centers. Supply ``channel=``
 to use a single measured channel.
 
 Given ordered per-direction histpy files,
-:meth:`~gdt.core.response.InstrumentResponse.from_drm_files` writes a complete
+:meth:`~gdt.core.response.instrument.InstrumentResponse.from_drm_files` writes a complete
 HDF5 grid. The file list follows the specified pixel order. File attributes ``nside`` and ``scheme``
 identify the HEALPix layout. Older files can use the boolean ``nested`` flag
 or omit ordering for RING. Each root detector dataset has shape
@@ -524,11 +530,38 @@ or omit ordering for RING. Each root detector dataset has shape
 histpy files retain any simulated weight variances. The legacy all-sky catalog
 and GDT ResponseMatrix store effective areas only.
 
+Building a grid from arrays
+---------------------------
+
+To work with a simulated response before writing a file, supply three mappings
+keyed by detector name. Each matrix array has axes in the order
+``(sky pixel, incident-energy bin, measured channel)``. Here a single
+detector has two incident-energy bins and one measured channel in each of
+12 sky pixels (NSIDE 1).
+
+.. code-block:: python
+
+    import astropy.units as u
+    import numpy as np
+    from gdt.core.response import ResponseMatrixGrid
+
+    areas = np.full((12, 2, 1), 5.0) * u.cm**2
+    grid = ResponseMatrixGrid.from_data(
+        matrices={"det-A": areas},
+        photon_energy_edges={"det-A": [10, 50, 100] * u.keV},
+        channel_energy_edges={"det-A": [0, 100] * u.keV},
+        ordering="ring",
+    )
+    drm = grid.get_drm("det-A", pix=0)
+
+The grid infers NSIDE from the number of pixels. Bare area values are in cm²
+and bare energy edges are in keV.
+
 Photon-bin integration
 ----------------------
 
 ``ResponseMatrix.fold_spectrum``, ``Rsp.fold_spectrum`` and
-``InstrumentResponse.fold_spectrum`` share the same numerical folding path.
+``ResponseMatrixGrid.fold_spectrum`` share the same numerical folding path.
 ``method='centroid'`` multiplies the spectrum at the geometric photon-bin
 center by the bin width. This is the default for existing GDT single-response
 calls. ``method='integral'`` integrates the photon flux across each bin using
@@ -554,6 +587,9 @@ Reference/API
 
 .. automodapi:: gdt.core.response
    :inherited-members:
+
+.. autoclass:: gdt.core.response.instrument.InstrumentResponse
+   :members:
 
 Special Methods
 ===============

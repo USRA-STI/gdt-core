@@ -11,7 +11,7 @@ spacecraft attitude. Two table types use different native sky grids.
 
 * :class:`~gdt.core.localization.HealpixLocalLocTable` interpolates folded
   rates between four neighboring HEALPix pixels. Create it with
-  ``InstrumentResponse.fold_spectrum`` or use ``.open(filename)`` for a
+  :meth:`~gdt.core.response.ResponseMatrixGrid.fold_spectrum` or use ``.open(filename)`` for a
   bc-tools ``LocalLocTable`` HDF5 group. Its per-detector rates have shape
   ``(pixel, group)`` and channel masks have shape ``(group, channel)``.
 * :class:`~gdt.core.localization.SkyGridLocalLocTable` retains the ordered

@@ -7,7 +7,7 @@ import numpy as np
 
 from gdt.core.coords import Quaternion, SpacecraftFrame
 from gdt.core.localization import SkyGridLocalLocTable, localize
-from gdt.core.response import InstrumentResponse
+from gdt.core.response.instrument import InstrumentResponse
 from gdt.core.spectra.functions import PowerLaw
 
 

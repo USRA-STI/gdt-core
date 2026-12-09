@@ -9,7 +9,8 @@ import pytest
 
 from gdt.core.coords import SpacecraftFrame
 from gdt.core.data_primitives import ResponseMatrix
-from gdt.core.response import InstrumentResponse, Rsp
+from gdt.core.response import Rsp
+from gdt.core.response.instrument import InstrumentResponse
 from gdt.core.spectra.functions import GaussLine, Mono, PowerLaw
 
 
@@ -159,6 +160,15 @@ def test_incident_bins_positive_but_recorded_edges_can_start_at_zero(tmp_path):
     with h5py.File(path, 'r+') as stream:
         stream['east'].attrs['photon_energy_binning'] = [0, 4, 16]
     with pytest.raises(ValueError, match='positive'):
+        InstrumentResponse.open(path)
+
+
+def test_catalog_nside_must_match_the_stored_sky_grid(tmp_path):
+    path = tmp_path / 'catalog.h5'
+    create_catalog(path, 'ring')  # 48 pixels
+    with h5py.File(path, 'r+') as stream:
+        stream.attrs['nside'] = 1
+    with pytest.raises(ValueError):
         InstrumentResponse.open(path)
 
 
