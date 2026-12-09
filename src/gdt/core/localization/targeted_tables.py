@@ -11,7 +11,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from ..coords import SpacecraftFrame
-from ..response._sky import angles
+from ..response._conventions import _standardize_sc_frame_angles
 from .tables import LocalLocTable, channel_groups
 
 
@@ -65,7 +65,7 @@ class SkyGridLocalLocTable(LocalLocTable):
         super().__init__(rates, channel_masks=channel_masks, template_name=template_name,
                          amplitude=amplitude)
         self.directions = SkyCoord(directions)
-        angles(self.directions)
+        _standardize_sc_frame_angles(self.directions)
         if self.directions.ndim != 1 or any(r.shape[0] != self.directions.size for r in self.rates.values()):
             raise ValueError('each sky direction must have one row per detector')
         self._tree = cKDTree(self._unit_vectors(self.directions))
@@ -106,7 +106,7 @@ class SkyGridLocalLocTable(LocalLocTable):
             dict: Count rates in counts/s by detector. The output shape is the
                 coordinate shape followed by the channel-group axis.
         """
-        angles(coords)
+        _standardize_sc_frame_angles(coords)
         _, indices = self._tree.query(self._unit_vectors(coords))
         return {det: values[indices] for det, values in self.rates.items()}
 

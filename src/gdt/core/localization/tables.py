@@ -11,7 +11,7 @@ import healpy as hp
 import numpy as np
 
 from ..coords import SpacecraftFrame
-from ..response._sky import angles, ordering_name
+from ..response._conventions import _standardize_healpix_ordering, _standardize_sc_frame_angles
 
 
 def channel_groups(mask, num_channels):
@@ -167,7 +167,7 @@ class HealpixLocalLocTable(LocalLocTable):
     def __init__(self, rates, *, ordering='ring', channel_masks=None, template_name=None, amplitude=1):
         super().__init__(rates, channel_masks=channel_masks, template_name=template_name,
                          amplitude=amplitude)
-        self.ordering = ordering_name(ordering)
+        self.ordering = _standardize_healpix_ordering(ordering)
         self.npix = next(iter(self.rates.values())).shape[0]
         self.nside = hp.npix2nside(self.npix)
         if not hp.isnsideok(self.nside, nest=self.ordering == 'nested'):
@@ -209,7 +209,7 @@ class HealpixLocalLocTable(LocalLocTable):
             dict: Count rates in counts/s by detector. The output shape is the
                 coordinate shape followed by the channel-group axis.
         """
-        theta, phi = angles(coords)
+        theta, phi = _standardize_sc_frame_angles(coords)
         nest = self.ordering == 'nested'
         if not interp:
             pix = hp.ang2pix(self.nside, theta, phi, nest=nest)

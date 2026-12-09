@@ -1,4 +1,4 @@
-"""Geometry conventions used by all-sky responses and rate tables."""
+"""HEALPix ordering and spacecraft-frame angle conventions for all-sky tables."""
 
 import astropy.units as u
 import numpy as np
@@ -7,7 +7,8 @@ from astropy.coordinates import SkyCoord
 from ..coords import SpacecraftFrame
 
 
-def ordering_name(ordering):
+def _standardize_healpix_ordering(ordering):
+    """Return the lowercase HEALPix ordering name from text or ASCII bytes."""
     if isinstance(ordering, bytes):
         ordering = ordering.decode('ascii')
     value = str(ordering).lower()
@@ -16,8 +17,8 @@ def ordering_name(ordering):
     return value
 
 
-def angles(coords):
-    """Colatitude and eastward longitude of far-field spacecraft directions."""
+def _standardize_sc_frame_angles(coords):
+    """Return colatitude and eastward longitude in radians for far-field spacecraft directions."""
     coords = SkyCoord(coords)
     if not isinstance(coords.frame, SpacecraftFrame):
         raise ValueError('directions must be in a GDT spacecraft frame')

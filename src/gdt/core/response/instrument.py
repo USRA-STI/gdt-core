@@ -11,7 +11,7 @@ import numpy as np
 
 from ..data_primitives import Ebounds, ResponseMatrix
 from ..data_primitives._folding import fold_matrix, photon_flux
-from ._sky import angles, ordering_name
+from ._conventions import _standardize_healpix_ordering, _standardize_sc_frame_angles
 
 
 def _as_values(value, unit):
@@ -68,7 +68,7 @@ class InstrumentResponse:
         try:
             nside = self._file.attrs['nside']
             legacy_order = 'nested' if self._file.attrs.get('nested', False) else 'ring'
-            self.ordering = ordering_name(self._file.attrs.get('scheme', legacy_order))
+            self.ordering = _standardize_healpix_ordering(self._file.attrs.get('scheme', legacy_order))
             if not isinstance(nside, (np.integer, int)) or not hp.isnsideok(nside, nest=self.nested):
                 raise ValueError('invalid HEALPix nside')
             self.nside = int(nside)
@@ -152,7 +152,7 @@ class InstrumentResponse:
             raise ValueError('specify exactly one of pix or coords')
         dataset = self._file[detector]
         if coords is not None:
-            theta, phi = angles(coords)
+            theta, phi = _standardize_sc_frame_angles(coords)
             if np.ndim(theta):
                 raise ValueError('get_drm takes one direction')
             if interp:
@@ -303,7 +303,7 @@ class InstrumentResponse:
         filename = Path(filename)
         if filename.exists():
             raise FileExistsError(filename)
-        ordering = ordering_name(ordering)
+        ordering = _standardize_healpix_ordering(ordering)
         nside = hp.npix2nside(len(files))
         if not hp.isnsideok(nside, nest=ordering == 'nested'):
             raise ValueError('invalid HEALPix grid for ordering')
