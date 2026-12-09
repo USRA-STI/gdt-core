@@ -153,7 +153,7 @@ class Function(ABC):
         """Evaluate the function.
         
         Args:
-            params (iterable): The parameter vector of the free parameters 
+            params (iterable): Full parameter vector in model order.
             x (np.array): The values at which to evaluate the function 
         
         Returns:        
@@ -179,6 +179,15 @@ class Function(ABC):
         return self.eval(self._with_fixed_params(params), x, **kwargs)
 
     def _with_fixed_params(self, params):
+        """Expand free parameters into a new full vector in model order.
+
+        Fitters pass only the varying parameters. Model evaluation and
+        model-specific integrals consume the full ordered vector. This
+        helper fills the fixed positions with their current defaults for
+        both operations and for splitting a composite model into terms.
+        With the default :class:`PowerLaw` pivot fixed at 100 keV, free
+        values ``[0.1, -2.0]`` expand to ``[0.1, -2.0, 100.0]``.
+        """
         values = np.array(self.default_values, dtype=float)
         values[np.asarray(self.free, dtype=bool)] = params
         return values
@@ -409,8 +418,11 @@ class SuperFunction(Function):
     def integrate(self, params, erange, num_points=1000, log=True, energy=False):
         """Integrate a composite spectrum over a photon-energy interval.
 
-        Sums containing a :class:`Mono` line integrate each component separately.
-        Other composites use the grid described in :meth:`Function.integrate`.
+        A sum containing :class:`Mono` integrates its operands separately, so
+        the full line flux lands in the interval containing its energy. Sums
+        and products of ordinary pointwise models sample the combined spectrum
+        on the grid described in :meth:`Function.integrate`. Forming a product
+        containing a :class:`Mono` line raises :exc:`ValueError`.
 
         Args:
             params (sequence of float): Full or free parameter vector, with
@@ -433,7 +445,7 @@ class SuperFunction(Function):
         function or the evaluation of each component to the function.
         
         Args:
-            params (iterable): The parameter vector of the free parameters 
+            params (iterable): Full parameter vector in component order.
             x (np.array): The values at which to evaluate the function 
             components (bool, optional): If True, evaluate for each component. 
                                          Default is False.
@@ -467,15 +479,29 @@ class SuperFunction(Function):
 
 # ---- functions
 class _AnalyticIntegral(Function):
-    """Integrate a model's zeroth or first energy moment on one interval."""
+    r"""Base for photon models that supply an integral over energy-bin edges.
+
+    A model implements ``_integral(params, lo, hi, order)`` and sets
+    ``_analytic_eval = eval`` to identify the spectrum that integral describes.
+    The method receives the full parameter vector and increasing bounds in keV.
+    It returns :math:`\int_{lo}^{hi} E^k F(E)\,dE` for ``order=k``, where zero
+    gives photon flux and one gives energy flux in keV cm⁻² s⁻¹.
+    :meth:`integrate` expands free parameters, handles empty or reversed
+    intervals and converts the first moment to erg cm⁻² s⁻¹.
+
+    If a subclass changes ``eval``, the sampled :meth:`Function.integrate`
+    evaluates the new spectrum. To use a new bin integral, supply the matching
+    ``_integral`` and bind ``_analytic_eval`` to the new ``eval``. A subclass
+    with a custom ``fit_eval`` also uses sampled integration when it receives
+    only the free parameters.
+    """
 
     def integrate(self, params, erange, num_points=1000, log=True, energy=False):
         """Integrate the model over a photon-energy interval.
 
-        Uses the model's bin integral. A subclass that overrides its pointwise
-        spectrum falls back to :meth:`Function.integrate`. For a :class:`Mono`
-        line, the lower bound belongs to the interval and the upper bound does
-        not.
+        Uses the model's bin integral when it matches the active evaluator.
+        For an overridden evaluator, the sampled fallback honors the requested
+        grid spacing and resolution.
 
         Args:
             params (sequence of float): Full parameter vector or free parameters.
@@ -612,6 +638,10 @@ class PowerLaw(_AnalyticIntegral):
     * :math:`A` is the amplitude in ph/s/cm^2/keV
     * :math:`\lambda` is the power-law index
     * :math:`E_{piv}` is the pivot energy in keV.  Nominally fixed to 100 keV.
+
+    :meth:`integrate` uses the power-law antiderivative. It takes the
+    logarithmic limit at index −1 for photon flux and at index −2 for energy
+    flux.
     """
     # The total number of parameters
     nparams = 3
@@ -658,6 +688,10 @@ class Comptonized(_AnalyticIntegral):
     * :math:`E_{peak}` is the :math:`\nu F_{\nu}` peak in keV
     * :math:`\lambda` is the power-law index
     * :math:`E_{piv}` is the pivot energy in keV.  Nominally fixed to 100 keV.
+
+    :meth:`integrate` uses an incomplete gamma integral for a positive
+    cutoff scale. At index −2 the model returns zero. A negative cutoff
+    scale gives a rising exponential and uses numerical quadrature.
     """
     nparams = 4
     param_list = [('A', 'ph/s/cm^2/keV', 'Amplitude'),
@@ -712,6 +746,10 @@ class Band(_AnalyticIntegral):
     * :math:`\alpha` is the low-energy power-law index
     * :math:`\beta` is the high-energy power-law index
     * :math:`E_{piv}` is the pivot energy in keV.  Nominally fixed to 100 keV.
+
+    When an energy bin crosses the branch transition, :meth:`integrate`
+    adds the cutoff power-law integral below the break to the power-law
+    integral above it. Both branches share the same flux density at the break.
     """
     nparams = 5
     param_list = [('A', 'ph/s/cm^2/keV', 'Amplitude'),
@@ -1306,7 +1344,8 @@ class Mono(_AnalyticIntegral):
     :meth:`integrate` returns the flux in an energy interval. Both methods of
     :meth:`~gdt.core.data_primitives.ResponseMatrix.fold_spectrum` assign the
     full flux to the incident bin containing the line. A bin includes its
-    lower edge and excludes its upper edge.
+    lower edge and excludes its upper edge. With ``energy=True``, the bin's
+    energy flux is the enclosed photon flux times the line energy in erg.
 
     Example:
         A line at a shared bin edge contributes to the higher-energy bin.
@@ -1372,6 +1411,11 @@ class GaussLine(_AnalyticIntegral):
     * :math:`A` is the integrated line flux in ph/s/cm^2
     * :math:`E_{cen}` is the centroid energy in keV
     * :math:`W` is the FWHM in keV
+
+    :meth:`integrate` uses the Gaussian probability between the supplied
+    edges for photon flux and the truncated Gaussian's first moment for
+    energy flux. At zero FWHM the whole line falls in the bin that includes
+    the centroid, with the lower edge included and the upper edge excluded.
     """
     nparams = 3
     param_list = [('A', 'ph/s/cm^2', 'Integrated line flux'),
