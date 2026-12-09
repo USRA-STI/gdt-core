@@ -23,7 +23,6 @@
 #     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 import numpy as np
-import unittest
 import matplotlib.pyplot as plt
 import astropy.coordinates.representation as r
 
@@ -34,7 +33,7 @@ from gdt.core.healpix import HealPixLocalization, HealPixEffectiveArea
 from gdt.core.plot.sky import SkyPlot, EquatorialPlot, GalacticPlot, SpacecraftPlot
 from gdt.core.plot.plot import PlotElementCollection
 
-from . import ImageFileMixin, ExampleDetectors
+from . import ImageFileTestCase, ExampleDetectors
 
 
 class ExampleSkyPlot(SkyPlot):
@@ -42,7 +41,7 @@ class ExampleSkyPlot(SkyPlot):
     _y_start = 0
 
 
-class TestSkyPlot(ImageFileMixin, unittest.TestCase):
+class TestSkyPlot(ImageFileTestCase):
 
     def test_fontsize(self):
         plot = ExampleSkyPlot()
@@ -113,10 +112,11 @@ class TestSkyPlot(ImageFileMixin, unittest.TestCase):
         plt.savefig(self.image_file)
 
 
-class TestEquatorialPlot(ImageFileMixin, unittest.TestCase):
+class TestEquatorialPlot(ImageFileTestCase):
 
     @classmethod
     def setUpClass(cls):
+        super().setUpClass()
         cls.hpx = HealPixLocalization.from_gaussian(180, 0, 10, nside=8)
         cls.hpx.frame = SpacecraftFrame(
             quaternion=Quaternion.from_xyz_w(xyz=[0.0, 1.0, 0.0], w=1.0),
@@ -214,10 +214,11 @@ class TestEquatorialPlot(ImageFileMixin, unittest.TestCase):
             plot3.add_effective_area(hpx)
 
 
-class TestGalacticPlot(ImageFileMixin, unittest.TestCase):
+class TestGalacticPlot(ImageFileTestCase):
 
     @classmethod
     def setUpClass(cls):
+        super().setUpClass()
         cls.frame = SpacecraftFrame(
             quaternion=Quaternion.from_xyz_w(xyz=[0.0, 0.0, 1.0], w=1.0),
             obsgeoloc=r.CartesianRepresentation(-6320675.5, -1513143.1, 2313154.5, unit='m'),
@@ -237,10 +238,11 @@ class TestGalacticPlot(ImageFileMixin, unittest.TestCase):
             plot.add_effective_area(hpx)
 
 
-class TestSpacecraftPlot(ImageFileMixin, unittest.TestCase):
+class TestSpacecraftPlot(ImageFileTestCase):
 
     @classmethod
     def setUpClass(cls):
+        super().setUpClass()
         cls.frame = SpacecraftFrame(
             quaternion=Quaternion.from_xyz_w(xyz=[0.0, 0.0, 1.0], w=1.0),
             obsgeoloc=r.CartesianRepresentation(-6320675.5, -1513143.1, 2313154.5, unit='m'),

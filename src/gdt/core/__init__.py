@@ -34,7 +34,7 @@ from importlib.resources import files
 
 _gdt_data = files('gdt.data')
 
-__version__ = '2.2.3'
+__version__ = '2.2.4dev0'
 
 suite_path = Path(__file__).parent.parent
 
@@ -55,5 +55,5 @@ data_path.mkdir(parents=True, exist_ok=True)
 _src = _gdt_data / 'specfit.npz'
 _dest = data_path / 'specfit.npz'
 
-if not _dest.exists():
+if not _dest.exists() or (_src.stat() != _dest.stat()):
     shutil.copyfile(_src, _dest)

@@ -26,16 +26,13 @@
 # implied. See the License for the specific language governing permissions and limitations under the
 # License.
 #
-import os
 import unittest
 from gdt.core.data_primitives import TimeEnergyBins, Gti, Ebounds, TimeBins, \
                                      TimeChannelBins, ChannelBins, EnergyBins
-from gdt.core.headers import FileHeaders
 from gdt.core.phaii import Phaii
 from gdt.core.pha import Pha
 from gdt.core.binning.binned import combine_by_factor
 
-this_dir = os.path.dirname(__file__)
 
 class TestPhaii(unittest.TestCase):
     
@@ -99,6 +96,19 @@ class TestPhaii(unittest.TestCase):
                                                                     (0.2, 0.3)]),
                                0.255)
     
+    def test_get_exposure_scaled(self):
+        # scaled exposure
+        exposure = self.phaii.get_exposure(time_ranges=(0.0, 0.1), scale=True)
+
+        # expected exposure over first three bins from the phaii file above
+        expected = (
+            0.0038 +
+            0.0598 +
+            0.0638 * ((0.1 - 0.064) / (0.128 - 0.064))
+        )
+
+        self.assertAlmostEqual(exposure, expected, places=4)
+
     def test_rebin_energy(self):
         # full range
         rebinned_phaii = self.phaii.rebin_energy(combine_by_factor, 2)

@@ -29,7 +29,7 @@
 import os
 import numpy as np
 
-from .data_primitives import Ebounds, Gti, EventList
+from .data_primitives import Ebounds, Gti, EventList, Intervals, TimeRange
 from .file import FitsFileContextManager
 from .headers import FileHeaders
 from .phaii import Phaii
@@ -94,7 +94,7 @@ class PhotonList(FitsFileContextManager):
         """(float): The trigger time of the data, if available."""
         return self._trigtime
 
-    def get_exposure(self, time_ranges=None):
+    def get_exposure(self, time_ranges=None, **kwargs):
         """Calculate the total exposure of a time range or time ranges of data.
 
         Args:
@@ -105,13 +105,13 @@ class PhotonList(FitsFileContextManager):
         Returns:
             (float)
         """
-        if time_ranges is None:
-            time_ranges = self.time_range
-        time_ranges = self._assert_range_list(time_ranges)
-        exposure = self._data.get_exposure(time_ranges=time_ranges,
-                                           event_deadtime=self.event_deadtime,
-                                           overflow_deadtime=self.overflow_deadtime)
-        return exposure
+        gti = self._intersect_gti(time_ranges)
+        if len(gti) == 0:
+            return 0.0
+        
+        return self._data.get_exposure(time_ranges=gti,
+                                       event_deadtime=self.event_deadtime,
+                                       overflow_deadtime=self.overflow_deadtime)
 
     def rebin_energy(self, method, *args, **kwargs):
         """Rebin the PhotonList in energy given a rebinning method.
@@ -190,19 +190,17 @@ class PhotonList(FitsFileContextManager):
         Returns:
             (:class:`PhotonList`)
         """
-        time_ranges = self._assert_range_list(time_ranges)
-        data = [self.data.time_slice(*self._assert_range(time_range)) \
-                for time_range in time_ranges]
+        gti = self._intersect_gti(time_ranges)
+        data = self._data.filter_gti(gti)
+        
+        if data.size > 0:
+            tstart, tstop = data.time_range
+        else:
+            gti.range if len(gti) > 0 else (None, None)
 
-        gti = Gti.from_list(self.gti.as_list())
-        for segment in data:
-            seg_gti = Gti.from_list([segment.time_range])
-            gti = Gti.intersection(gti, seg_gti)
-
-        data = EventList.merge(data, sort=True)
-
-        headers = self._build_headers(self.trigtime, *data.time_range,
+        headers = self._build_headers(self.trigtime, tstart, tstop,
                                       data.num_chans)
+        
         tte = self.from_data(data, gti=gti, trigger_time=self.trigtime,
                              headers=headers,
                              event_deadtime=self.event_deadtime,
@@ -238,34 +236,25 @@ class PhotonList(FitsFileContextManager):
         """
         if self.ebounds is None:
             raise RuntimeError('Energy calibration required to create a PHA object')
-
-        if time_ranges is None:
-            time_ranges = [self.time_range]
-        time_ranges = self._assert_range_list(time_ranges)
-
-        segs = [self._data.time_slice(*self._assert_range(time_range)) \
-                for time_range in time_ranges]
-        times = [seg.time_range for seg in segs]
-        el = EventList.merge(segs)
+        
+        # only select data that is consistent with the GTI
+        gti = self._intersect_gti(time_ranges)
+        
+        # construct spectrum over all channels so exposure and channel count
+        # match the associated DRM
+        data = self._data.count_spectrum(time_ranges=gti,
+                                         event_deadtime=self.event_deadtime,
+                                         overflow_deadtime=self.overflow_deadtime)
+        
         if energy_range is not None:
-            el = el.energy_slice(*self._assert_range(energy_range))
-            lomask = (np.array(self.ebounds.high_edges()) < energy_range[0])
-            himask = (np.array(self.ebounds.low_edges()) > energy_range[1])
+            channel_mask = self._data.energy_axis.slice_mask(
+                                              *self._assert_range(energy_range))
         elif channel_range is not None:
-            el = el.channel_slice(*self._assert_range(channel_range))
-            idx = np.arange(self.num_chans)
-            lomask = (idx < channel_range[0])
-            himask = (idx > channel_range[1])
+            channel_mask = self._data.channel_axis.slice_mask(
+                                             *self._assert_range(channel_range))
         else:
-            lomask = himask = np.zeros(self.num_chans, dtype=bool)
-
-        data = el.count_spectrum(event_deadtime=self.event_deadtime,
-                                 overflow_deadtime=self.overflow_deadtime)
-        # values for the PHA object
-        channel_mask = ~(lomask | himask)
-
-        gti = Gti.from_list(times)
-
+            channel_mask = np.ones(self.num_chans, dtype=bool)
+        
         pha = Pha.from_data(data, gti=gti, trigger_time=self.trigtime,
                             channel_mask=channel_mask, **kwargs)
 
@@ -360,28 +349,17 @@ class PhotonList(FitsFileContextManager):
             (:class:`~.data_primitives.EnergyBins`)
         """
         # slice to desired energy or channel range
-        if (channel_range is not None) or (energy_range is not None):
-            if channel_range is not None:
-                self._assert_range(channel_range)
-
-            if self.ebounds is not None:
-                if channel_range is not None:
-                    energy_range = (self.ebounds.low_edges()[channel_range[0]],
-                                    self.ebounds.high_edges()[channel_range[1]])
-                temp = self.data.energy_slice(*self._assert_range(energy_range))
-            else:
-                if channel_range is None:
-                    channel_range = self.data.channel_range
-                temp = self.data.channel_slice(*channel_range)
+        if energy_range is not None and self.ebounds is not None:
+            temp = self._data.energy_slice(*self._assert_range(energy_range))
+        elif channel_range is not None:
+            temp = self._data.channel_slice(*self._assert_range(channel_range))
         else:
             temp = self._data
-
-        # time slice
-        if time_range is None:
-            time_range = self.time_range
-        segment = temp.time_slice(*self._assert_range(time_range))
-
-        spec = segment.count_spectrum()
+        
+        gti = self._intersect_gti(time_range)
+        spec = temp.count_spectrum(time_ranges=gti, 
+                                   event_deadtime=self.event_deadtime,
+                                   overflow_deadtime=self.overflow_deadtime)
         return spec
 
     @classmethod
@@ -540,7 +518,31 @@ class PhotonList(FitsFileContextManager):
             (:class:`~.headers.FileHeaders`)
         """
         pass
-
+    
+    def _intersect_gti(self, time_ranges=None):
+        """Return and intersection of time range(s) with the GTI"""
+        gti = self._gti
+        if gti is None:
+            gti = Gti.from_list([self.time_range]) \
+                  if self.time_range is not None else Gti()
+        
+        if time_ranges is None:
+            return Gti.from_list(gti.as_list())
+        
+        if isinstance(time_ranges, TimeRange):
+            req_gti = Gti(time_ranges)
+        elif isinstance(time_ranges, Intervals):
+            req_gti = Gti()
+            for interval in time_ranges:
+                req_gti.insert(TimeRange(interval.low, interval.high))
+        else:
+            range_list = self._assert_range_list(time_ranges)
+            req_gti = Gti()
+            for tstart, tstop in range_list:
+                req_gti.insert(TimeRange(tstart, tstop))
+        
+        return Gti.intersection(gti, req_gti)
+            
     def __repr__(self):
         s = '<{0}: '.format(self.__class__.__name__)
         if self.filename is not None:

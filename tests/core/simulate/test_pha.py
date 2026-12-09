@@ -138,7 +138,7 @@ class TestPhaSimulator(TestCase):
 
     def test_set_background(self):
         bkgd = create_bkgd()
-        bkgd._rates = bkgd._rates/2.0
+        bkgd._counts = bkgd._counts/2.0
         self.sim.set_background(bkgd, 'Gaussian')
         
         NSIM = 10000

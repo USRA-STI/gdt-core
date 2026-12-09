@@ -22,7 +22,6 @@
 #     You should have received a copy of the GNU General Public License
 #     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
-import unittest
 import matplotlib.pyplot as plt
 
 from gdt.core import data_path
@@ -30,13 +29,14 @@ from gdt.core.spectra.fitting import SpectralFitterPgstat
 from gdt.core.plot.model import ModelFit
 from gdt.core.plot.plot import PlotElementCollection
 
-from . import ImageFileMixin
+from . import ImageFileTestCase
 
 
-class TestModelFitPlot(ImageFileMixin, unittest.TestCase):
+class TestModelFitPlot(ImageFileTestCase):
 
     @classmethod
     def setUpClass(cls):
+        super().setUpClass()
         fit = data_path.joinpath('specfit.npz')
         cls.fitter = SpectralFitterPgstat.load(fit)
 
