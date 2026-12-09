@@ -88,7 +88,7 @@ def _icrs_pixels(nside, pixels):
 class LocalizationResult:
     """The result of profiling a source template on an ICRS HEALPix sky grid.
 
-    Use :meth:`from_table` to fit detector counts. For a result constructed
+    Use :meth:`compute` to fit detector counts. For a result constructed
     directly, supply all map arrays in the same pixel order as the probability.
 
     Args:
@@ -107,7 +107,7 @@ class LocalizationResult:
     reference_amplitude: u.Quantity
 
     @classmethod
-    def from_table(cls, table, counts, background, *, frames, exposures, nside, prior=None):
+    def compute(cls, table, counts, background, *, frames, exposures, nside, prior=None):
         """Fit a folded response table and create a localization on an ICRS RING grid.
 
         Each pixel has one source scale shared by all its detector groups.
@@ -210,7 +210,7 @@ class LocalizationResult:
 
 
 def localize(table, counts, background, *, frames, exposures, nside, prior=None):
-    """Fit a response table using :meth:`LocalizationResult.from_table`.
+    """Fit a response table using :meth:`LocalizationResult.compute`.
 
     Args:
         table (:class:`~gdt.core.localization.LocalLocTable`): Folded rates
@@ -231,5 +231,5 @@ def localize(table, counts, background, *, frames, exposures, nside, prior=None)
         :class:`LocalizationResult`: Probability map, log likelihoods, source scale
             and reference amplitude for the trial sky.
     """
-    return LocalizationResult.from_table(table, counts, background, frames=frames,
-                                         exposures=exposures, nside=nside, prior=prior)
+    return LocalizationResult.compute(table, counts, background, frames=frames,
+                                      exposures=exposures, nside=nside, prior=prior)

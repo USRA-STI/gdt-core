@@ -135,8 +135,8 @@ def test_healpix_injection_and_prior():
     assert result.ts_area().to_value(u.deg**2) >= result.probability.pixel_area
     prior = np.zeros(n)
     prior[7] = 1.
-    masked = LocalizationResult.from_table(table, counts, bkg, frames=attitude(),
-                                           exposures=exposure, nside=nside, prior=prior)
+    masked = LocalizationResult.compute(table, counts, bkg, frames=attitude(),
+                                        exposures=exposure, nside=nside, prior=prior)
     assert np.argmax(masked.probability.prob) == 7
     assert masked.credible_area(0.9).to_value(u.deg**2) == pytest.approx(result.probability.pixel_area)
     assert masked.credible_area(1.0) == masked.credible_area(0.9)

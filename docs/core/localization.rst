@@ -128,7 +128,7 @@ detector. Supply counts and background in identical, disjoint channel groups.
     from gdt.core.localization import LocalizationResult, profile_likelihood
 
     # Use a mission frame from spacecraft data, for example frame = poshist.at(t).
-    result = LocalizationResult.from_table(
+    result = LocalizationResult.compute(
         table, observed_counts, background_counts,
         frames=frame, exposures=live_seconds, nside=32)
     position = result.best_position
