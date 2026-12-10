@@ -31,15 +31,18 @@ from typing import List, Tuple
 
 import numpy as np
 from scipy.integrate import trapezoid, quad
-from scipy.special import erfc
+from scipy.special import erf, erfc, exp1, exprel, gamma, gammainc, gammaincc, log_ndtr
 
 __all__ = ['Band', 'BandOld', 'BlackBody', 'BrokenPowerLaw', 'Comptonized',
            'DoubleBrokenPowerLaw', 'GaussLine', 'GaussLineMult',
            'GaussianLog', 'GaussianLogVaryingFWHM', 'HighEnergyCutoff',
-           'LogNormal', 'LorentzLineMult', 'LowEnergyCutoff', 'OTTB', 'OTTS',
+           'LogNormal', 'LorentzLineMult', 'LowEnergyCutoff', 'Mono', 'OTTB', 'OTTS',
            'PowerLaw', 'PowerLawMult', 'SmoothlyBrokenPowerLaw',
            'SunyaevTitarchuk', 'TanakaPulsar', 'YangSoongPulsar', 'Function',
            'SuperFunction']
+
+
+_KEV_TO_ERG = 1.602e-9  # Historical GDT energy-flux convention
 
 
 class Function(ABC):
@@ -150,7 +153,7 @@ class Function(ABC):
         """Evaluate the function.
         
         Args:
-            params (iterable): The parameter vector of the free parameters 
+            params (iterable): Full parameter vector in model order.
             x (np.array): The values at which to evaluate the function 
         
         Returns:        
@@ -173,33 +176,40 @@ class Function(ABC):
         Returns:        
             (np.array)
         """
-        full_params = np.zeros(self.nparams)
-        free = np.array(self.free)
-        full_params[free] = params
-        full_params[~free] = np.array(self.default_values)[~free]
-        return self.eval(full_params, x, **kwargs)
+        return self.eval(self._with_fixed_params(params), x, **kwargs)
+
+    def _with_fixed_params(self, params):
+        """Expand free parameters into a new full vector in model order.
+
+        Fitters pass only the varying parameters. Model evaluation and
+        model-specific integrals consume the full ordered vector. This
+        helper fills the fixed positions with their current defaults for
+        both operations and for splitting a composite model into terms.
+        With the default :class:`PowerLaw` pivot fixed at 100 keV, free
+        values ``[0.1, -2.0]`` expand to ``[0.1, -2.0, 100.0]``.
+        """
+        values = np.array(self.default_values, dtype=float)
+        values[np.asarray(self.free, dtype=bool)] = params
+        return values
 
     def integrate(self, params, erange, num_points=1000, log=True,
                   energy=False):
-        """Integrate the function over energy to produce a flux.
-        
+        """Integrate the spectrum between two photon energies.
+
         Args:
-            params (iterable): The parameter vector, which can be of length 
-                               :attr:`nparams` or equal to the length of the 
-                               non-fixed (free) parameters.
-            erange (float, float): The energy range over which to integrate
-            num_points (int, optional): The number of points used for 
-                                        integration. Default is 1000.
-            log (bool, optional): If True, the integration grid is made in 
-                                  log-space, otherwise it is linear. Default 
-                                  is True.
-            energy (bool, optional): If True, perform integration of E*F(E) to 
-                                     produce an energy flux, otherwise 
-                                     integration is over F(E) to produce a 
-                                     photon flux. Default is False.
-        
-        Returns:        
-            (float)
+            params (sequence of float): Full parameter vector or free parameters.
+                Fixed parameters take their current defaults in the latter case.
+            erange (tuple of float): Lower and upper photon energies in keV.
+            num_points (int, optional): Number of grid points used by sampled
+                integration. Defaults to 1000.
+            log (bool, optional): Use logarithmic spacing for the sampling grid
+                (default). False uses linear spacing.
+            energy (bool, optional): Return energy flux when True, photon flux
+                when False (default).
+
+        Returns:
+            (float): Integrated photon flux in ph cm⁻² s⁻¹ or energy flux
+            in erg cm⁻² s⁻¹.
         """
         # If given all params, use eval
         if len(params) == self.nparams:
@@ -224,7 +234,7 @@ class Function(ABC):
             flux = trapezoid(spectrum, energies)
         # energy flux
         else:
-            flux = trapezoid(energies * spectrum, energies) * 1.602e-9
+            flux = trapezoid(energies * spectrum, energies) * _KEV_TO_ERG
 
         return flux
 
@@ -301,16 +311,23 @@ class Function(ABC):
                                     two functions
         """
         obj = SuperFunction()
+        if any(isinstance(f, Mono) or getattr(f, '_line_terms', None)
+               for f in (func1, func2)):
+            if operator is np.prod:
+                raise ValueError('Products containing a Mono delta line are unsupported')
+            # Integrate sums term by term so that a sampled continuum and
+            # a distribution can share a response without sampling the line.
+            obj._line_terms = (func1, func2)
         obj._num_components = func1._num_components + func2._num_components
         obj.nparams = func1.nparams + func2.nparams
 
         # func1 could be a SuperFunction or just a simple Function        
         if isinstance(func1, SuperFunction):
-            obj._operator = func1._operator
-            obj._sub_names = func1._sub_names
-            obj._sub_param_list = func1._sub_param_list
-            obj._sub_nparams = func1._sub_nparams
-            obj._sub_functions = func1._sub_functions
+            obj._operator = func1._operator.copy()
+            obj._sub_names = func1._sub_names.copy()
+            obj._sub_param_list = func1._sub_param_list.copy()
+            obj._sub_nparams = func1._sub_nparams.copy()
+            obj._sub_functions = func1._sub_functions.copy()
             obj._operator.append(operator)
             obj._sub_names.append(func2.name)
             obj._sub_param_list.append(func2.param_list)
@@ -379,6 +396,7 @@ class SuperFunction(Function):
     """Abstract class for a sum or product of functions.
     """
     nparams = 0
+    _line_terms = None
 
     def __init__(self):
         super().__init__()
@@ -388,12 +406,46 @@ class SuperFunction(Function):
         self._sub_functions = []
         self._operator = []
 
+    def _line_terms_with_params(self, params):
+        """Split a parameter vector between the operands of a sum with a line."""
+        if len(params) != self.nparams:
+            if len(params) != sum(self.free):
+                raise ValueError('Incorrect number of parameters')
+            params = self._with_fixed_params(params)
+        left, right = self._line_terms
+        return ((left, params[:left.nparams]), (right, params[left.nparams:]))
+
+    def integrate(self, params, erange, num_points=1000, log=True, energy=False):
+        """Integrate a composite spectrum over a photon-energy interval.
+
+        A sum containing :class:`Mono` integrates its operands separately, so
+        the full line flux lands in the interval containing its energy. Sums
+        and products of ordinary pointwise models sample the combined spectrum
+        on the grid described in :meth:`Function.integrate`. Forming a product
+        containing a :class:`Mono` line raises :exc:`ValueError`.
+
+        Args:
+            params (sequence of float): Full or free parameter vector, with
+                component parameters in composition order.
+            erange (tuple of float): Lower and upper photon energies in keV.
+            num_points (int, optional): Points per sampled integration, default 1000.
+            log (bool, optional): Logarithmic (default) or linear sampling grid.
+            energy (bool, optional): Return energy flux if True. Defaults to False.
+
+        Returns:
+            (float): Photon flux in ph cm⁻² s⁻¹ or energy flux in erg cm⁻² s⁻¹.
+        """
+        if self._line_terms is None:
+            return super().integrate(params, erange, num_points, log, energy)
+        return sum(model.integrate(values, erange, num_points, log, energy)
+                   for model, values in self._line_terms_with_params(params))
+
     def eval(self, params, x, components=False):
         """Evaluate the function. Can return the evaluation of the overall 
         function or the evaluation of each component to the function.
         
         Args:
-            params (iterable): The parameter vector of the free parameters 
+            params (iterable): Full parameter vector in component order.
             x (np.array): The values at which to evaluate the function 
             components (bool, optional): If True, evaluate for each component. 
                                          Default is False.
@@ -426,7 +478,157 @@ class SuperFunction(Function):
 
 
 # ---- functions
-class PowerLaw(Function):
+class _AnalyticIntegral(Function):
+    r"""Base for photon models that supply an integral over energy-bin edges.
+
+    A model implements ``_integral(params, lo, hi, order)`` and sets
+    ``_analytic_eval = eval`` to identify the spectrum that integral describes.
+    The method receives the full parameter vector and increasing bounds in keV.
+    It returns :math:`\int_{lo}^{hi} E^k F(E)\,dE` for ``order=k``, where zero
+    gives photon flux and one gives energy flux in keV cm⁻² s⁻¹.
+    :meth:`integrate` expands free parameters, handles empty or reversed
+    intervals and converts the first moment to erg cm⁻² s⁻¹.
+
+    If a subclass changes ``eval``, the sampled :meth:`Function.integrate`
+    evaluates the new spectrum. To use a new bin integral, supply the matching
+    ``_integral`` and bind ``_analytic_eval`` to the new ``eval``. A subclass
+    with a custom ``fit_eval`` also uses sampled integration when it receives
+    only the free parameters.
+    """
+
+    def integrate(self, params, erange, num_points=1000, log=True, energy=False):
+        """Integrate the model over a photon-energy interval.
+
+        Uses the model's bin integral when it matches the active evaluator.
+        For an overridden evaluator, the sampled fallback honors the requested
+        grid spacing and resolution.
+
+        Args:
+            params (sequence of float): Full parameter vector or free parameters.
+                Omitted fixed parameters take their current defaults.
+            erange (tuple of float): Lower and upper photon energies in keV.
+            num_points (int, optional): Points for the sampled fallback, default
+                1000. Analytic integrals are independent of grid resolution.
+            log (bool, optional): Logarithmic (default) or linear spacing for
+                the sampled fallback.
+            energy (bool, optional): True integrates the first energy moment.
+                False (default) gives the photon flux.
+
+        Returns:
+            (float): Photon flux in ph cm⁻² s⁻¹ or energy flux in erg cm⁻² s⁻¹.
+        """
+        # A subclass can customize eval without supplying an antiderivative
+        # for its new spectrum; keep integrating that actual spectrum.
+        if (type(self).eval is not type(self)._analytic_eval or
+                (len(params) != self.nparams and type(self).fit_eval is not Function.fit_eval)):
+            return super().integrate(params, erange, num_points, log, energy)
+        params = np.asarray(params, dtype=float)
+        if len(params) != self.nparams:
+            if len(params) != sum(self.free):
+                raise ValueError('Incorrect number of parameters')
+            params = self._with_fixed_params(params)
+        lo, hi = map(float, erange)
+        if lo == hi:
+            return 0.0
+        sign = 1 if lo < hi else -1
+        moment = self._integral(params, min(lo, hi), max(lo, hi), int(energy))
+        return sign * moment * (_KEV_TO_ERG if energy else 1.0)
+
+
+def _power_integral(lo, hi, index, pivot=1., order=0):
+    """Moment of (E/pivot)**index with unit amplitude."""
+    shape = index + order + 1
+    # Anchor at the larger power to avoid overflow in the relative factor.
+    anchor = hi if shape > 0 else lo
+    if lo == 0 and shape <= 0:
+        return np.inf
+    if np.isposinf(hi):
+        if shape >= 0:
+            return np.inf
+        return (lo / pivot)**index * lo**(order + 1) / -shape
+    scale = (anchor / pivot)**index * anchor**(order + 1)
+    if lo == 0:
+        return scale / shape
+    log_ratio = np.log1p((hi - lo) / lo)
+    return scale * log_ratio * exprel(-abs(shape) * log_ratio)
+
+
+def _upper_gamma_fraction(shape, x):
+    """Upper incomplete gamma via its continued fraction (DLMF 8.9.2).
+
+    Used for nonpositive shape and x >= 1, where the continued fraction
+    converges without recurrence through the pole of the complete gamma.
+    """
+    if np.isposinf(x):
+        return 0.0
+    denominator = x + 1 - shape
+    c = 1 / np.finfo(float).tiny
+    d = 1 / denominator
+    fraction = d
+    tolerance = 4 * np.finfo(float).eps
+    for n in range(1, 300):
+        numerator = n * (shape - n)
+        denominator += 2
+        d = 1 / (denominator + numerator * d)
+        c = denominator + numerator / c
+        change = c * d
+        fraction *= change
+        if abs(change - 1) <= tolerance:
+            break
+    return np.exp(shape * np.log(x) - x) * fraction
+
+
+def _gamma_interval(shape, lo, hi):
+    """Integral of x**(shape-1) exp(-x) between nonnegative bounds."""
+    if lo == 0 and shape <= 0:
+        return np.inf
+    if shape > 0:
+        # Use the upper tail when both lower CDF values approach one.
+        upper_at_lo = gammaincc(shape, lo)
+        if upper_at_lo < 0.5:
+            mass = upper_at_lo - gammaincc(shape, hi)
+        else:
+            mass = gammainc(shape, hi) - gammainc(shape, lo)
+        return gamma(shape) * mass
+    if shape == 0:
+        return exp1(lo) - exp1(hi)
+
+    # Below x=1 the power series of exp(-x) converges rapidly. Integrate
+    # each term over the bin directly, which also works near shape=0.
+    total = 0.0
+    if lo < 1:
+        end = min(hi, 1)
+        coefficient = 1.0
+        tolerance = np.finfo(float).eps
+        for n in range(32):
+            term = coefficient * _power_integral(lo, end, shape + n - 1)
+            total += term
+            if abs(term) <= abs(total) * tolerance:
+                break
+            coefficient *= -1 / (n + 1)
+        lo = end
+    if lo < hi:
+        total += _upper_gamma_fraction(shape, lo) - _upper_gamma_fraction(shape, hi)
+    return total
+
+
+def _cutoff_integral(amplitude, index, pivot, scale, lo, hi, order):
+    """Moment of a power law with exponential folding scale in keV."""
+    shape = index + order + 1
+    # A local expansion avoids subtracting nearly equal antiderivatives
+    # when the bin is tiny relative to the spectrum's variation scale.
+    mid = lo + (hi - lo) / 2
+    width = hi - lo
+    slope = (index + order) / mid - 1 / scale
+    if width * (abs(slope) + (abs(index + order) + 1) / mid) < 1e-4:
+        curvature = slope**2 - (index + order) / mid**2
+        density = amplitude * (mid / pivot)**index * np.exp(-mid / scale)
+        return width * density * mid**order * (1 + width**2 * curvature / 24)
+    return (amplitude * (scale / pivot)**index * scale**(order + 1)
+            * _gamma_interval(shape, lo / scale, hi / scale))
+
+
+class PowerLaw(_AnalyticIntegral):
     r"""A power law function:
     
     :math:`F(E) = A \bigl(\frac{E}{E_{piv}}\bigr)^{\lambda}`,
@@ -436,6 +638,10 @@ class PowerLaw(Function):
     * :math:`A` is the amplitude in ph/s/cm^2/keV
     * :math:`\lambda` is the power-law index
     * :math:`E_{piv}` is the pivot energy in keV.  Nominally fixed to 100 keV.
+
+    :meth:`integrate` uses the power-law antiderivative. It takes the
+    logarithmic limit at index −1 for photon flux and at index −2 for energy
+    flux.
     """
     # The total number of parameters
     nparams = 3
@@ -463,8 +669,14 @@ class PowerLaw(Function):
     def eval(self, params, x):
         return params[0] * (x / params[2]) ** params[1]
 
+    _analytic_eval = eval
 
-class Comptonized(Function):
+    def _integral(self, params, lo, hi, order):
+        amplitude, index, pivot = params
+        return amplitude * _power_integral(lo, hi, index, pivot, order)
+
+
+class Comptonized(_AnalyticIntegral):
     r"""An exponentially cut-off power law, parametrized by the
     peak of the :math:`\nu F_{\nu}` spectrum:
     
@@ -476,6 +688,10 @@ class Comptonized(Function):
     * :math:`E_{peak}` is the :math:`\nu F_{\nu}` peak in keV
     * :math:`\lambda` is the power-law index
     * :math:`E_{piv}` is the pivot energy in keV.  Nominally fixed to 100 keV.
+
+    :meth:`integrate` uses an incomplete gamma integral for a positive
+    cutoff scale. At index −2 the model returns zero. A negative cutoff
+    scale gives a rising exponential and uses numerical quadrature.
     """
     nparams = 4
     param_list = [('A', 'ph/s/cm^2/keV', 'Amplitude'),
@@ -496,8 +712,22 @@ class Comptonized(Function):
         logfxn = -x * (2.0 + index) / Epeak + index * np.log(x / Epiv)
         return A * np.exp(logfxn)
 
+    _analytic_eval = eval
 
-class Band(Function):
+    def _integral(self, params, lo, hi, order):
+        amplitude, peak, index, pivot = params
+        if index == -2.0:
+            return 0.0  # Same convention as eval().
+        scale = peak / (2 + index)
+        if scale < 0:
+            # This is an exponentially rising spectrum, outside the fitted
+            # Epeak model domain. Preserve its finite-interval evaluation.
+            return quad(lambda x: amplitude * (x / pivot)**index * np.exp(-x / scale)
+                        * x**order, lo, hi)[0]
+        return _cutoff_integral(amplitude, index, pivot, scale, lo, hi, order)
+
+
+class Band(_AnalyticIntegral):
     r"""The Band GRB function (a type of smoothly broken power law), parametrized 
     by the peak of the :math:`\nu F_{\nu}` spectrum:
     
@@ -516,6 +746,10 @@ class Band(Function):
     * :math:`\alpha` is the low-energy power-law index
     * :math:`\beta` is the high-energy power-law index
     * :math:`E_{piv}` is the pivot energy in keV.  Nominally fixed to 100 keV.
+
+    When an energy bin crosses the branch transition, :meth:`integrate`
+    adds the cutoff power-law integral below the break to the power-law
+    integral above it. Both branches share the same flux density at the break.
     """
     nparams = 5
     param_list = [('A', 'ph/s/cm^2/keV', 'Amplitude'),
@@ -540,6 +774,22 @@ class Band(Function):
         dindex = alpha - beta
         logfxn[~idx] = np.log(A) + dindex * np.log(dindex * e0 / Epiv) - dindex + beta * np.log(x[~idx] / Epiv)
         return np.exp(logfxn)
+
+    _analytic_eval = eval
+
+    def _integral(self, params, lo, hi, order):
+        amplitude, peak, alpha, beta, pivot = params
+        scale = peak / (2 + alpha)
+        transition = (alpha - beta) * scale
+        total = 0.0
+        if lo < transition:
+            total = _cutoff_integral(amplitude, alpha, pivot, scale,
+                                     lo, min(hi, transition), order)
+        if hi > transition:
+            # Anchor the high-energy power law at the continuous join.
+            at_break = amplitude * (transition / pivot)**alpha * np.exp(beta - alpha)
+            total += at_break * _power_integral(max(lo, transition), hi, beta, transition, order)
+        return total
 
 
 class BandOld(Function):
@@ -1079,7 +1329,75 @@ class OTTS(Function):
         return fxn
 
 
-class GaussLine(Function):
+def _line_moment(amplitude, center, lo, hi, order):
+    """Exact moment of a delta line in the half-open bin [lo, hi)."""
+    return amplitude * center**order if lo <= center < hi else 0.0
+
+
+class Mono(_AnalyticIntegral):
+    r"""Monoenergetic photon line :math:`F(E) = A\,\delta(E - E_{line})`.
+
+    The parameters are the integrated photon flux (ph cm⁻² s⁻¹) and line
+    energy (keV). The energy is fixed by default. Set its value through
+    ``default_values`` when fitting the flux with free parameters.
+
+    :meth:`integrate` returns the flux in an energy interval. Both methods of
+    :meth:`~gdt.core.data_primitives.ResponseMatrix.fold_spectrum` assign the
+    full flux to the incident bin containing the line. A bin includes its
+    lower edge and excludes its upper edge. With ``energy=True``, the bin's
+    energy flux is the enclosed photon flux times the line energy in erg.
+
+    Example:
+        A line at a shared bin edge contributes to the higher-energy bin.
+
+        >>> from gdt.core.spectra.functions import Mono
+        >>> line = Mono()
+        >>> [float(line.integrate([3., 100.], band)) for band in [(50., 100.), (100., 200.)]]
+        [0.0, 3.0]
+    """
+    nparams = 2
+    param_list = [('A', 'ph/s/cm^2', 'Integrated line flux'),
+                  ('Eline', 'keV', 'Line energy')]
+    default_values = [0.01, 100.0]
+    min_values = [0.0, np.finfo(float).tiny]
+    free = [True, False]
+
+    def __init__(self):
+        super().__init__()
+        # Each fixed-energy line must keep its own fit settings when several
+        # lines are used together.
+        self.default_values = self.default_values.copy()
+        self.free = self.free.copy()
+        self.min_values = self.min_values.copy()
+
+    def eval(self, params, x):
+        """Pointwise evaluation is undefined for a delta line.
+
+        Args:
+            params (sequence of float): Integrated flux in ph cm⁻² s⁻¹ and line
+                energy in keV.
+            x (np.ndarray): Evaluation energies in keV.
+
+        Raises:
+            ValueError: A delta line requires an energy interval. Use
+                :meth:`integrate` or
+                :meth:`~gdt.core.data_primitives.ResponseMatrix.fold_spectrum`.
+        """
+        raise ValueError('Mono has no pointwise photon density. Use integrate() '
+                         'with energy bounds or fold_spectrum() with a response.')
+
+    _analytic_eval = eval
+
+    def _integral(self, params, lo, hi, order):
+        amplitude, center = params
+        if not np.isfinite(center) or center <= 0:
+            raise ValueError('Mono line energy must be finite and positive')
+        if not np.isfinite(amplitude) or amplitude < 0:
+            raise ValueError('Mono photon flux must be finite and nonnegative')
+        return _line_moment(amplitude, center, lo, hi, order)
+
+
+class GaussLine(_AnalyticIntegral):
     r"""A Gaussian Line:
         
     :math:`F(E) = A \frac{\text{erfc}(a_l)-\text{erfc}(a_r)}{2(E_r-E_l)}, \\
@@ -1090,12 +1408,17 @@ class GaussLine(Function):
     
     and where 
     
-    * :math:`A` is the amplitude in ph/s/cm^2/keV
+    * :math:`A` is the integrated line flux in ph/s/cm^2
     * :math:`E_{cen}` is the centroid energy in keV
-    * :math:`W` is the FHWM in keV
+    * :math:`W` is the FWHM in keV
+
+    :meth:`integrate` uses the Gaussian probability between the supplied
+    edges for photon flux and the truncated Gaussian's first moment for
+    energy flux. At zero FWHM the whole line falls in the bin that includes
+    the centroid, with the lower edge included and the upper edge excluded.
     """
     nparams = 3
-    param_list = [('A', 'ph/s/cm^2/keV', 'Amplitude'),
+    param_list = [('A', 'ph/s/cm^2', 'Integrated line flux'),
                   ('Ecen', 'keV', 'Centroid Energy'),
                   ('W', 'keV', 'FWHM')]
     default_values = [0.01, 100.0, 8.0]
@@ -1120,6 +1443,47 @@ class GaussLine(Function):
         ar = (er - Ecen) / (np.sqrt(2.0) * sig)
         fxn = A * (erfc(al) - erfc(ar)) / (2.0 * (er - el))
         return fxn
+
+    _analytic_eval = eval
+
+    def _integral(self, params, lo, hi, order):
+        amplitude, center, width = params
+        if width == 0:
+            return _line_moment(amplitude, center, lo, hi, order)
+        if width < 0:
+            raise ValueError('Gaussian line FWHM must be nonnegative')
+        sigma = width / 2.35482
+        left, right = (lo - center) / sigma, (hi - center) / sigma
+        zwidth = (hi - lo) / sigma
+        center_z = (left + right) / 2 if np.isfinite(zwidth) else 0.
+        norm = 1 / np.sqrt(2 * np.pi)
+        if zwidth * (1 + abs(center_z)) < 1e-4:
+            # The centered analytic series retains close endpoints and the
+            # first moment even when the lower energy is zero.
+            mass0 = norm * np.exp(-center_z**2 / 2) * zwidth
+            mass = mass0 * (1 + (center_z**2 - 1) * zwidth**2 / 24)
+            if order:
+                midpoint = lo + (hi - lo) / 2
+                return amplitude * (midpoint * mass - sigma * center_z * mass0 * zwidth**2 / 12)
+            return amplitude * mass
+        # Use the small tail probability on each side. For a bin crossing
+        # the centroid, erf subtracts terms of opposite sign.
+        if left <= 0 <= right:
+            mass = (erf(right / np.sqrt(2)) - erf(left / np.sqrt(2))) / 2
+        else:
+            near, far = sorted((abs(left), abs(right)))
+            log_near = log_ndtr(-near)
+            mass = -np.exp(log_near) * np.expm1(log_ndtr(-far) - log_near)
+        if order == 0:
+            return amplitude * mass
+        # The first moment includes the difference in density at the edges.
+        if not np.isfinite(zwidth):
+            edge_term = norm * (np.exp(-left**2 / 2) - np.exp(-right**2 / 2))
+            return amplitude * (center * mass + sigma * edge_term)
+        log_ratio = zwidth * center_z
+        nearer_density = norm * np.exp(-0.5 * min(abs(left), abs(right))**2)
+        edge_term = -np.sign(log_ratio) * nearer_density * np.expm1(-abs(log_ratio))
+        return amplitude * (center * mass + sigma * edge_term)
 
 
 class LowEnergyCutoff(Function):
