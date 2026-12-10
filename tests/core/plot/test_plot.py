@@ -23,7 +23,6 @@
 #     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 import numpy as np
-import unittest
 import matplotlib.pyplot as plt
 
 from matplotlib.colors import Normalize
@@ -31,13 +30,14 @@ from gdt.core.plot.plot import *
 from gdt.core.data_primitives import TimeBins
 from gdt.core.plot.sky import EquatorialPlot
 
-from . import ImageFileMixin
+from . import ImageFileTestCase
 
 
-class TestPlot(ImageFileMixin, unittest.TestCase):
+class TestPlot(ImageFileTestCase):
 
     @classmethod
     def setUpClass(cls):
+        super().setUpClass()
         counts = [98, 103, 100, 94, 105, 101, ]
         tstart = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
         tstop = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]

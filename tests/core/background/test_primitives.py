@@ -26,7 +26,9 @@ import os
 import numpy as np
 import unittest
 
-from gdt.core.background.primitives import BackgroundRates, BackgroundSpectrum, BackgroundChannelRates, BackgroundChannelSpectrum
+from gdt.core.background.primitives import BackgroundRates, BackgroundSpectrum, \
+                                           BackgroundChannelRates, \
+                                           BackgroundChannelSpectrum
 
 
 class TestBackgroundRates(unittest.TestCase):
@@ -64,10 +66,9 @@ class TestBackgroundRates(unittest.TestCase):
     def test_integrate_energy(self):
         # full range
         back_lc = self.rates.integrate_energy()
-        self.assertListEqual(back_lc.rates.tolist(), [90.0, 105.0, 120.0, 135.0])
-        uncert = [5.916, 6.690, 7.483, 8.292]
-        for i in range(4):
-            self.assertAlmostEqual(back_lc.rate_uncertainty[i], uncert[i], places=3)
+        self.assertListEqual(back_lc.rates.ravel().tolist(), [90.0, 105.0, 120.0, 135.0])
+        uncert = [[5.916], [6.690], [7.483], [8.292]]
+        assert np.isclose(back_lc.rate_uncertainty, uncert, atol=1e-3).all()
         self.assertListEqual(back_lc.tstart.tolist(), self.rates.tstart.tolist())
         self.assertListEqual(back_lc.tstop.tolist(), self.rates.tstop.tolist())
         self.assertListEqual(back_lc.emin.tolist(), [10.0])
@@ -76,28 +77,25 @@ class TestBackgroundRates(unittest.TestCase):
 
         # set emin
         back_lc = self.rates.integrate_energy(emin=100.0)
-        self.assertListEqual(back_lc.rates.tolist(), [60.0, 70.0, 80.0, 90.0])
-        uncert = [5.099, 5.701, 6.325, 6.964]
-        for i in range(4):
-            self.assertAlmostEqual(back_lc.rate_uncertainty[i], uncert[i], places=3)
+        self.assertListEqual(back_lc.rates.ravel().tolist(), [60.0, 70.0, 80.0, 90.0])
+        uncert = [[5.099], [5.701], [6.325], [6.964]]
+        assert np.isclose(back_lc.rate_uncertainty, uncert, atol=1e-3).all()
         self.assertListEqual(back_lc.emin.tolist(), [50.0])
         self.assertListEqual(back_lc.emax.tolist(), [500.0])
 
         # set emax
         back_lc = self.rates.integrate_energy(emax=100.0)
-        self.assertListEqual(back_lc.rates.tolist(), [80.0, 90.0, 100.0, 110.0])
-        uncert = [5.831, 6.519, 7.211, 7.906]
-        for i in range(4):
-            self.assertAlmostEqual(back_lc.rate_uncertainty[i], uncert[i], places=3)
+        self.assertListEqual(back_lc.rates.ravel().tolist(), [80.0, 90.0, 100.0, 110.0])
+        uncert = [[5.831], [6.519], [7.211], [7.906]]
+        assert np.isclose(back_lc.rate_uncertainty, uncert, atol=1e-3).all()
         self.assertListEqual(back_lc.emin.tolist(), [10.0])
         self.assertListEqual(back_lc.emax.tolist(), [150.0])
 
         # set both emin and emax
         back_lc = self.rates.integrate_energy(emin=75., emax=125.)
-        self.assertListEqual(back_lc.rates.tolist(), [50.0, 55.0, 60.0, 65.0])
-        uncert = [5.0, 5.5, 6.0, 6.5]
-        for i in range(4):
-            self.assertAlmostEqual(back_lc.rate_uncertainty[i], uncert[i], places=3)
+        self.assertListEqual(back_lc.rates.ravel().tolist(), [50.0, 55.0, 60.0, 65.0])
+        uncert = [[5.0], [5.5], [6.0], [6.5]]
+        assert np.isclose(back_lc.rate_uncertainty, uncert, atol=1e-3).all()
         self.assertListEqual(back_lc.emin.tolist(), [50.0])
         self.assertListEqual(back_lc.emax.tolist(), [150.0])
 
@@ -233,9 +231,10 @@ class TestBackgroundRates(unittest.TestCase):
         self.assertListEqual(summed.emin.tolist(), self.rates.emin.tolist())
         self.assertListEqual(summed.emax.tolist(), self.rates.emax.tolist())
         self.assertListEqual(summed.exposure.tolist(), self.rates.exposure.tolist())
-
+        
+        # incompatible shapes
         slice1 = self.rates.slice_time(1.5, 5.0)
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(ValueError):
             BackgroundRates.sum_time([self.rates, slice1])
     
     def test_init_errors(self):
@@ -309,7 +308,7 @@ class TestBackgroundSpectrum(unittest.TestCase):
         self.assertListEqual(sliced.rate_uncertainty.tolist(), [5.0, 1.7, 0.3])     
         self.assertListEqual(sliced.lo_edges.tolist(), [50., 180., 320.])     
         self.assertListEqual(sliced.hi_edges.tolist(), [180., 320., 500.])     
-        self.assertListEqual(sliced.exposure.tolist(), [2.0]*3)     
+        self.assertEqual(sliced.exposure, 2.0)     
 
     def test_sum(self):
         summed = BackgroundSpectrum.sum([self.bins, self.bins])
@@ -320,10 +319,10 @@ class TestBackgroundSpectrum(unittest.TestCase):
 
         self.assertListEqual(summed.lo_edges.tolist(), self.bins.lo_edges.tolist())
         self.assertListEqual(summed.hi_edges.tolist(), self.bins.hi_edges.tolist())
-        self.assertListEqual(summed.exposure.tolist(), [4.0]*5)
+        self.assertEqual(summed.exposure, 4.0)
 
         slice1 = self.bins.slice(100.0, 350.0)
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(ValueError):
             BackgroundSpectrum.sum([self.bins, slice1])
 
     def test_init_errors(self):
@@ -341,6 +340,7 @@ class TestBackgroundSpectrum(unittest.TestCase):
             BackgroundSpectrum(self.bins.rates, self.bins.rate_uncertainty[1:], 
                                self.bins.lo_edges, self.bins.hi_edges, 
                                self.bins.exposure)
+
             
 class TestBackgroundChannelRates(unittest.TestCase):
 
@@ -376,10 +376,9 @@ class TestBackgroundChannelRates(unittest.TestCase):
     def test_integrate_channels(self):
         # full range
         back_lc = self.rates.integrate_channels()
-        self.assertListEqual(back_lc.rates.tolist(), [90.0, 105.0, 120.0, 135.0])
-        uncert = [5.916, 6.690, 7.483, 8.292]
-        for i in range(4):
-            self.assertAlmostEqual(back_lc.rate_uncertainty[i], uncert[i], places=3)
+        self.assertListEqual(back_lc.rates.ravel().tolist(), [90.0, 105.0, 120.0, 135.0])
+        uncert = [[5.916], [6.690], [7.483], [8.292]]
+        assert np.isclose(back_lc.rate_uncertainty, uncert, atol=1e-3).all()
         self.assertListEqual(back_lc.tstart.tolist(), self.rates.tstart.tolist())
         self.assertListEqual(back_lc.tstop.tolist(), self.rates.tstop.tolist())
         self.assertListEqual(back_lc.chan_nums.tolist(), [1])
@@ -387,27 +386,24 @@ class TestBackgroundChannelRates(unittest.TestCase):
 
         # set chan_min
         back_lc = self.rates.integrate_channels(chan_min=2)
-        self.assertListEqual(back_lc.rates.tolist(), [60.0, 70.0, 80.0, 90.0])
-        uncert = [5.099, 5.701, 6.325, 6.964]
-        for i in range(4):
-            self.assertAlmostEqual(back_lc.rate_uncertainty[i], uncert[i], places=3)
-        self.assertListEqual(back_lc.chan_nums.tolist(), [1])
+        self.assertListEqual(back_lc.rates.ravel().tolist(), [60.0, 70.0, 80.0, 90.0])
+        uncert = [[5.099], [5.701], [6.325], [6.964]]
+        assert np.isclose(back_lc.rate_uncertainty, uncert, atol=1e-3).all()
+        self.assertListEqual(back_lc.chan_nums.tolist(), [2])
 
         # set chan_max
         back_lc = self.rates.integrate_channels(chan_max=2)
-        self.assertListEqual(back_lc.rates.tolist(), [80.0, 90.0, 100.0, 110.0])
-        uncert = [5.831, 6.519, 7.211, 7.906]
-        for i in range(4):
-            self.assertAlmostEqual(back_lc.rate_uncertainty[i], uncert[i], places=3)
+        self.assertListEqual(back_lc.rates.ravel().tolist(), [80.0, 90.0, 100.0, 110.0])
+        uncert = [[5.831], [6.519], [7.211], [7.906]]
+        assert np.isclose(back_lc.rate_uncertainty, uncert, atol=1e-3).all()
         self.assertListEqual(back_lc.chan_nums.tolist(), [1])
 
         # set both emin and emax
         back_lc = self.rates.integrate_channels(chan_min=2, chan_max=2)
-        self.assertListEqual(back_lc.rates.tolist(), [50.0, 55.0, 60.0, 65.0])
-        uncert = [5.0, 5.5, 6.0, 6.5]
-        for i in range(4):
-            self.assertAlmostEqual(back_lc.rate_uncertainty[i], uncert[i], places=3)
-        self.assertListEqual(back_lc.chan_nums.tolist(), [1])
+        self.assertListEqual(back_lc.rates.ravel().tolist(), [50.0, 55.0, 60.0, 65.0])
+        uncert = [[5.0], [5.5], [6.0], [6.5]]
+        assert np.isclose(back_lc.rate_uncertainty, uncert, atol=1e-3).all()
+        self.assertListEqual(back_lc.chan_nums.tolist(), [2])
 
     def test_integrate_time(self):
         
@@ -418,7 +414,7 @@ class TestBackgroundChannelRates(unittest.TestCase):
         for i in range(3):
             self.assertAlmostEqual(back_spec.rate_uncertainty[i], uncert[i], places=3)
         self.assertListEqual(back_spec.lo_edges.tolist(), [1, 2, 3])
-        self.assertListEqual(back_spec.hi_edges.tolist(), [2, 3, 4])
+        self.assertListEqual(back_spec.hi_edges.tolist(), [1, 2, 3])
         self.assertListEqual(back_spec.exposure.tolist(), [8.0]*3)
 
         # set tstart
@@ -533,7 +529,7 @@ class TestBackgroundChannelRates(unittest.TestCase):
         self.assertListEqual(summed.exposure.tolist(), self.rates.exposure.tolist())
 
         slice1 = self.rates.slice_time(1.5, 5.0)
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(ValueError):
             BackgroundChannelRates.sum_time([self.rates, slice1])
     
     def test_init_errors(self):
@@ -564,7 +560,8 @@ class TestBackgroundChannelRates(unittest.TestCase):
                             self.rates.tstart, self.rates.tstop, 
                             self.rates.chan_nums, 
                             exposure=self.rates.exposure)
-            
+
+
 class TestBackgroundChannelSpectrum(unittest.TestCase):
     
     def setUp(self):
@@ -604,8 +601,8 @@ class TestBackgroundChannelSpectrum(unittest.TestCase):
         self.assertListEqual(sliced.rates.tolist(), [50.0, 17.0, 3.0])     
         self.assertListEqual(sliced.rate_uncertainty.tolist(), [5.0, 1.7, 0.3])     
         self.assertListEqual(sliced.lo_edges.tolist(), [2 ,3 ,4])     
-        self.assertListEqual(sliced.hi_edges.tolist(), [3, 4, 5])     
-        self.assertListEqual(sliced.exposure.tolist(), [2.0]*3)     
+        self.assertListEqual(sliced.hi_edges.tolist(), [2, 3, 4])     
+        self.assertEqual(sliced.exposure, 2.0)     
 
     def test_sum(self):
         summed = BackgroundChannelSpectrum.sum([self.bins, self.bins])
@@ -616,10 +613,10 @@ class TestBackgroundChannelSpectrum(unittest.TestCase):
 
         self.assertListEqual(summed.lo_edges.tolist(), self.bins.lo_edges.tolist())
         self.assertListEqual(summed.hi_edges.tolist(), self.bins.hi_edges.tolist())
-        self.assertListEqual(summed.exposure.tolist(), [4.0]*5)
+        self.assertEqual(summed.exposure, 4.0)
 
         slice1 = self.bins.slice(2, 4)
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(ValueError):
             BackgroundChannelSpectrum.sum([self.bins, slice1])
 
     def test_init_errors(self):
@@ -635,11 +632,4 @@ class TestBackgroundChannelSpectrum(unittest.TestCase):
             BackgroundChannelSpectrum(self.bins.rates, self.bins.rate_uncertainty[1:], 
                                self.bins.lo_edges, self.bins.exposure)
   
-
-
-     
-if __name__ == '__main__':
-    unittest.main()
-      
-        
-        
+       

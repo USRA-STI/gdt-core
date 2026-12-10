@@ -40,9 +40,8 @@ dependencies = [
 ]
 dynamic = ["version"]
 
-[project.optional-dependencies]
-test = ["pytest"]
-dev = ["scipy-stubs~=1.15.2"]
+[dependency-groups]
+test = ["pytest>=9.0", "coverage", "pytest-html", "pytest-cov", "pytest-mock", "astropy", "astro-gdt-fermi"]
 docs = ["Sphinx==5.0.2", "astropy-sphinx-theme", "nbsphinx", "sphinx-automodapi"]
 
 [tool.setuptools]
@@ -57,6 +56,32 @@ where = ["src"]
 
 [tool.setuptools.dynamic]
 version = { attr = "gdt.core.__version__" }
+
+[tool.pytest]
+minversion = "9.0"
+addopts = ["--import-mode=importlib"]
+testpaths = [ "tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["src"]
+omit = [
+    "tests/*",
+]
+
+[tool.coverage.report]
+show_missing = true
+exclude_lines = [
+    # Have to re-enter the standard pragma
+    "pragma: no cover",
+
+    # Don't complain if non-runnable code isn't run:
+    "if __name__ == .__main__.:",
+
+    # Ignore type checking blocks
+    "if TYPE_CHECKING:",
+]
+
 
 [project.urls]
 Documentation = 'https://astro-gdt.readthedocs.io/en/latest/'

@@ -23,14 +23,24 @@
 #     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 import os
+import unittest
+import shutil
+import tempfile
 import matplotlib.pyplot as plt
 import astropy.units as u
 
 from gdt.core.detector import Detectors
 
-class ImageFileMixin:
-    this_dir = os.path.dirname(__file__)
-    image_file = os.path.join(this_dir, "test.png")
+class ImageFileTestCase(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.temp_dir = tempfile.mkdtemp(prefix='image_file_test_')
+        cls.image_file = os.path.join(cls.temp_dir, 'test.png')
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.temp_dir, ignore_errors=True)
 
     def tearDown(self):
         plt.close('all')
@@ -38,6 +48,7 @@ class ImageFileMixin:
             os.remove(self.image_file)
         except:
             pass
+        super().tearDown()
 
 
 class ExampleDetectors(Detectors):

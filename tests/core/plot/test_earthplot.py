@@ -23,7 +23,6 @@
 #     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 import numpy as np
-import unittest
 import matplotlib.pyplot as plt
 import astropy.coordinates.representation as r
 
@@ -33,7 +32,7 @@ from gdt.core.plot.earthplot import EarthPlot
 from gdt.core.geomagnetic import SouthAtlanticAnomaly
 from gdt.core.plot.plot import EarthPoints, SAA, EarthLine
 
-from . import ImageFileMixin, ExampleDetectors
+from . import ImageFileTestCase, ExampleDetectors
 
 
 class ExampleSaa(SouthAtlanticAnomaly):
@@ -41,7 +40,7 @@ class ExampleSaa(SouthAtlanticAnomaly):
     _longitude = [-90.0, -90.0, 30.0, 30.0, -90.0]
 
 
-class TestEarthPlot(ImageFileMixin, unittest.TestCase):
+class TestEarthPlot(ImageFileTestCase):
 
     def test_earth_plot(self):
         plot = EarthPlot()

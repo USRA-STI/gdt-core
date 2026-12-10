@@ -9,3 +9,5 @@ build
 .venv
 docs/_build
 docs/api
+.python-version
+.tox

@@ -30,13 +30,13 @@ from gdt.core.plot.drm import ResponsePlot, PhotonEffectiveArea, ChannelEffectiv
 from gdt.core.plot.plot import Heatmap
 from gdt.core.data_primitives import ResponseMatrix
 
-from . import ImageFileMixin
+from . import ImageFileTestCase
 
-
-class DrmMixin:
+class DrmTestCase(ImageFileTestCase):
 
     @classmethod
     def setUpClass(cls):
+        super().setUpClass()
         matrix = np.diag([0.1, 0.2, 0.3, 0.2, 0.1, 0.1])
         emin = [10., 20., 40., 80., 160., 320.]
         emax = [20., 40., 80., 160., 320., 640.]
@@ -45,7 +45,7 @@ class DrmMixin:
         cls.drm = ResponseMatrix(matrix, emin, emax, chanlo, chanhi)
 
 
-class TestDrmPlot(ImageFileMixin, DrmMixin, unittest.TestCase):
+class TestDrmPlot(DrmTestCase):
     
     def test_plot(self):
         plot = ResponsePlot(drm=self.drm)
@@ -67,7 +67,7 @@ class TestDrmPlot(ImageFileMixin, DrmMixin, unittest.TestCase):
         plt.savefig(self.image_file)
 
 
-class TestPhotonEffectiveAreaPlot(ImageFileMixin, DrmMixin, unittest.TestCase):
+class TestPhotonEffectiveAreaPlot(DrmTestCase):
     
     def test_plot(self):
         plot = PhotonEffectiveArea(drm=self.drm)
@@ -77,7 +77,7 @@ class TestPhotonEffectiveAreaPlot(ImageFileMixin, DrmMixin, unittest.TestCase):
         plot.set_response(self.drm)
 
 
-class TestChannelEffectiveAreaPlot(ImageFileMixin, DrmMixin, unittest.TestCase):
+class TestChannelEffectiveAreaPlot(DrmTestCase):
     
     def test_plot(self):
         plot = ChannelEffectiveArea(drm=self.drm)

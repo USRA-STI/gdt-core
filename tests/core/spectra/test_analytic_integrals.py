@@ -83,6 +83,18 @@ def test_line_folding_across_photon_edges():
     assert model.integrate([4., 100., 0.0], (100, 110), energy=True) == 400 * 1.602e-9
 
 
+def test_integral_fold_with_mask_and_exposure():
+    edges = np.array([90., 100., 110.])
+    matrix = ResponseMatrix(np.eye(2), edges[:-1], edges[1:], [0, 1], [1, 2])
+    # Half of the line falls in the selected channel: 2 counts/s for 3 seconds.
+    spectrum = matrix.fold_spectrum(GaussLine(), [4., 100., 0.1],
+                                    channel_mask=[False, True], exposure=3., method='integral')
+    assert_allclose(spectrum.lo_edges, [1.])
+    assert_allclose(spectrum.hi_edges, [2.])
+    assert_allclose(spectrum.rates, [2.])
+    assert_allclose(spectrum.counts, [6.])
+
+
 def test_gaussian_tail_energy_flows_into_positive_bins():
     # In the left tail the mean and endpoint terms have opposite signs.
     model = GaussLine()

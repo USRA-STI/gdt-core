@@ -22,11 +22,7 @@
 #     You should have received a copy of the GNU General Public License
 #     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
-import numpy as np
-import unittest
 import matplotlib.pyplot as plt
-import astropy.coordinates.representation as r
-import astropy.units as u
 
 from gdt.core.plot.lightcurve import Lightcurve
 from gdt.core.data_primitives import TimeEnergyBins, Gti, TimeBins
@@ -34,13 +30,14 @@ from gdt.core.phaii import Phaii
 from gdt.core.background.fitter import BackgroundFitter
 from gdt.core.background.binned import Polynomial
 
-from . import ImageFileMixin
+from . import ImageFileTestCase
 
 
-class TestLightcurve(ImageFileMixin, unittest.TestCase):
+class TestLightcurve(ImageFileTestCase):
 
     @classmethod
     def setUpClass(cls):
+        super().setUpClass()
         counts = [[ 0,  0,  2,  1,  2,  0,  0,  0],
                   [ 3, 16, 10, 13, 14,  4,  3,  3],
                   [ 3, 23, 26, 13,  8,  8,  5,  5],

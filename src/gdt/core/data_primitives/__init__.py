@@ -26,6 +26,7 @@
 # implied. See the License for the specific language governing permissions and limitations under the
 # License.
 #
+from .axes import *
 from .bins import *
 from .events import *
 from .intervals import *
@@ -33,7 +34,10 @@ from .ranges import *
 from .responses import *
 from .parameters import *
 
-__all__ = ['Range', 'TimeRange', 'EnergyRange', 'Intervals', 'Gti', 'Ebounds', 
-           'EventList', 'Bins', 'ExposureBins', 'ChannelBins', 'TimeBins', 
-           'EnergyBins', 'TimeChannelBins', 'TimeEnergyBins', 'ResponseMatrix', 
-           'ResponseMatrixGrid', 'Parameter']
+__all__ = ['BinAxis', 'ChannelBinAxis', 'EnergyBinAxis', 'TimeBinAxis', 'Range', 
+           'ChannelRange', 'TimeRange', 'EnergyRange', 'Intervals', 'Gti', 
+           'Ebounds', 'EventList', 'ChannelEventList', 'EnergyEventList', 
+           'PixelChannelEventList', 'PixelEnergyEventList', 'SkyChannelEventList',
+           'SkyEnergyEventList', 'Bins', 'ExposureBins', 'ChannelBins', 
+           'TimeBins', 'EnergyBins', 'TimeChannelBins', 'TimeEnergyBins', 
+           'ResponseMatrix', 'ResponseMatrixGrid', 'Parameter']
