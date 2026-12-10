@@ -370,16 +370,14 @@ class EventList():
         return obj
 
     def sort_time(self):
-        """In-place sort by time.
-        """
-        idx = np.argsort(self._events['TIME'])
-        self._events = self._events[:][idx]
+        """Sort by increasing time in place, preserving event order at equal times."""
+        idx = np.argsort(self._events['TIME'], kind='stable')
+        self._events = self._events[idx]
 
     def sort_channels(self):
-        """In-place sort by channel number.
-        """
-        idx = np.argsort(self._events['PHA'])
-        self._events = self._events[:][idx]
+        """Sort by increasing channel in place, preserving event order within each channel."""
+        idx = np.argsort(self._events['PHA'], kind='stable')
+        self._events = self._events[idx]
 
     def time_slice(self, tstart, tstop):
         """Perform a slice in time of the EventList and return a new EventList

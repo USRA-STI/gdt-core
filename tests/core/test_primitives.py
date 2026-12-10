@@ -2658,6 +2658,19 @@ class TestEventList(unittest.TestCase):
                             [0.706, 1.640, 3.185, 3.512, 5.540, 
                              7.790, 9.602, 9.726, 10.45, 10.61])
 
+    def test_sort_preserves_event_order_within_ties(self):
+        times = [2., 2., 1., 1., 3., 3.]
+        channels = [2, 1, 0, 2, 1, 0]
+        by_time = EventList(times=times, channels=channels)
+        by_time.sort_time()
+        self.assertEqual(list(zip(by_time.times, by_time.channels)),
+                         [(1., 0), (1., 2), (2., 2), (2., 1), (3., 1), (3., 0)])
+
+        by_channel = EventList(times=times, channels=channels)
+        by_channel.sort_channels()
+        self.assertEqual(list(zip(by_channel.times, by_channel.channels)),
+                         [(1., 0), (3., 0), (2., 1), (3., 1), (2., 2), (1., 2)])
+
     def test_time_slice(self):
         
         # slice at end of range
