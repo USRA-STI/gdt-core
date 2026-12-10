@@ -9,9 +9,9 @@ import h5py
 import healpy as hp
 import numpy as np
 
-from ..data_primitives import ResponseMatrix
-from ._conventions import _standardize_healpix_ordering
-from .grid import ResponseMatrixGrid, _as_values, _energy_edges
+from ..coords._conventions import _standardize_healpix_ordering
+from ..data_primitives import ResponseMatrix, ResponseMatrixGrid
+from ..data_primitives.responses import _as_values, _energy_edges
 
 
 def _read_histogram(path, detector):
@@ -62,7 +62,7 @@ class InstrumentResponse:
 
     @property
     def grid(self):
-        """(:class:`~gdt.core.response.ResponseMatrixGrid`): Grid backed by this open file.
+        """(:class:`~gdt.core.data_primitives.ResponseMatrixGrid`): Grid backed by this open file.
 
         Direction lookup and folding read only the required pixels or batches.
         Finish these operations before closing the catalog.
@@ -107,26 +107,26 @@ class InstrumentResponse:
         return cls(filename)
 
     def ebounds(self, detector):
-        """Return measured channel bounds as in :meth:`~gdt.core.response.ResponseMatrixGrid.ebounds`."""
+        """Return measured channel bounds as in :meth:`~gdt.core.data_primitives.ResponseMatrixGrid.ebounds`."""
         return self.grid.ebounds(detector)
 
     def energy_edges(self, detector):
-        """Return energy edges as in :meth:`~gdt.core.response.ResponseMatrixGrid.energy_edges`."""
+        """Return energy edges as in :meth:`~gdt.core.data_primitives.ResponseMatrixGrid.energy_edges`."""
         return self.grid.energy_edges(detector)
 
     def get_drm(self, detector, *, pix=None, coords=None, interp=True):
-        """Select a direction as in :meth:`~gdt.core.response.ResponseMatrixGrid.get_drm`."""
+        """Select a direction as in :meth:`~gdt.core.data_primitives.ResponseMatrixGrid.get_drm`."""
         return self.grid.get_drm(detector, pix=pix, coords=coords, interp=interp)
 
     def effective_area(self, detector, energy, *, channel=None, pix=None, coords=None,
                        interp=True):
-        """Evaluate the area as in :meth:`~gdt.core.response.ResponseMatrixGrid.effective_area`."""
+        """Evaluate the area as in :meth:`~gdt.core.data_primitives.ResponseMatrixGrid.effective_area`."""
         return self.grid.effective_area(detector, energy, channel=channel, pix=pix,
                                         coords=coords, interp=interp)
 
     def fold_spectrum(self, function, params, *, method='integral', channel_masks=None,
                       template_name=None, amplitude=1):
-        """Fold a spectrum as in :meth:`~gdt.core.response.ResponseMatrixGrid.fold_spectrum`."""
+        """Fold a spectrum as in :meth:`~gdt.core.data_primitives.ResponseMatrixGrid.fold_spectrum`."""
         return self.grid.fold_spectrum(function, params, method=method, channel_masks=channel_masks,
                                        template_name=template_name, amplitude=amplitude)
 

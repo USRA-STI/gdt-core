@@ -459,7 +459,7 @@ interpolation when weighting, too.
 Far-field response catalogs
 ===========================
 
-A :class:`~gdt.core.response.ResponseMatrixGrid` holds the response matrices
+A :class:`~gdt.core.data_primitives.ResponseMatrixGrid` holds the response matrices
 for every detector on a common spacecraft HEALPix grid. Each detector has its
 own incident-energy and measured-channel axes. Selecting one sky direction
 returns a |ResponseMatrix|. Folding a spectrum across the grid returns a
@@ -543,7 +543,7 @@ detector has two incident-energy bins and one measured channel in each of
 
     import astropy.units as u
     import numpy as np
-    from gdt.core.response import ResponseMatrixGrid
+    from gdt.core.data_primitives import ResponseMatrixGrid
 
     areas = np.full((12, 2, 1), 5.0) * u.cm**2
     grid = ResponseMatrixGrid.from_data(

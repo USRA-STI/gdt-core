@@ -11,7 +11,7 @@ import healpy as hp
 import numpy as np
 
 from ..coords import SpacecraftFrame
-from ..response._conventions import _standardize_healpix_ordering, _standardize_sc_frame_angles
+from ..coords._conventions import _standardize_healpix_ordering, _standardize_sc_frame_angles
 
 
 def channel_groups(mask, num_channels):

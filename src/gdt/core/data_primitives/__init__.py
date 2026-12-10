@@ -36,4 +36,4 @@ from .parameters import *
 __all__ = ['Range', 'TimeRange', 'EnergyRange', 'Intervals', 'Gti', 'Ebounds', 
            'EventList', 'Bins', 'ExposureBins', 'ChannelBins', 'TimeBins', 
            'EnergyBins', 'TimeChannelBins', 'TimeEnergyBins', 'ResponseMatrix', 
-           'Parameter']
+           'ResponseMatrixGrid', 'Parameter']

@@ -11,7 +11,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from ..coords import SpacecraftFrame
-from ..response._conventions import _standardize_sc_frame_angles
+from ..coords._conventions import _standardize_sc_frame_angles
 from .tables import LocalLocTable, channel_groups
 
 

@@ -6,17 +6,19 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
-from gdt.core import response
+from gdt.core import data_primitives, response
 from gdt.core.coords import SpacecraftFrame
-from gdt.core.data_primitives import ResponseMatrix
+from gdt.core.data_primitives import ResponseMatrix, ResponseMatrixGrid
 from gdt.core.localization import HealpixLocalLocTable
-from gdt.core.response import ResponseMatrixGrid, Rsp, Rsp2
+from gdt.core.response import Rsp, Rsp2
 from gdt.core.response.instrument import InstrumentResponse
 from gdt.core.spectra.functions import PowerLaw
 
 
 def test_public_grid_and_file_reader():
-    assert {ResponseMatrixGrid.__name__, Rsp.__name__, Rsp2.__name__} <= set(response.__all__)
+    assert {ResponseMatrix.__name__, ResponseMatrixGrid.__name__} <= set(data_primitives.__all__)
+    assert {Rsp.__name__, Rsp2.__name__} <= set(response.__all__)
+    assert not hasattr(response, 'ResponseMatrixGrid')
     assert not hasattr(response, 'InstrumentResponse')
     assert not any(hasattr(ResponseMatrixGrid, name) for name in ('open', 'close', 'from_drm_files'))
 

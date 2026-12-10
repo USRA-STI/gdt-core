@@ -515,6 +515,11 @@ significant off-diagonal contributions, which prevents matrix inversion,
 therefore estimates of the incident spectrum must be made indirectly via
 forward-folding techniques.
 
+When the response depends on sky direction, a
+:class:`~gdt.core.data_primitives.ResponseMatrixGrid` holds a matrix for each
+detector and HEALPix pixel. See :ref:`response-allsky` for examples of
+selecting a matrix by direction and folding a spectrum across the sky.
+
 Examples
 --------
 

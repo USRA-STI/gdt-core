@@ -4,7 +4,7 @@ import astropy.units as u
 import numpy as np
 from astropy.coordinates import SkyCoord
 
-from ..coords import SpacecraftFrame
+from .spacecraft import SpacecraftFrame
 
 
 def _standardize_healpix_ordering(ordering):
