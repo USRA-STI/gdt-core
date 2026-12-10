@@ -1,156 +1,234 @@
 #!/usr/bin/env python
-"""Calibrate the prior on the number of change points of the Gaussian
-Bayesian blocks (``gdt.misc.bayesian_blocks.gaussian_ncp_prior``).
+"""Calibrate the prior of the Gaussian Bayesian blocks
+(``gaussian_ncp_prior`` in ``gdt.misc.bayesian_blocks``).
 
-Method
-------
-For pure Gaussian noise with known sigma the block fitness of
-``bayesian_blocks_gaussian`` is scale-free, so the false-positive rate depends
-only on the number of bins N and on ``ncp_prior``. For each simulated light
-curve (standard normal counts, unit exposure, unit sigma, zero background) the
-script finds by bisection the *critical prior*: the largest ``ncp_prior`` for
-which the optimal partition still has more than one block. For a requested
-false-positive probability p0, the calibrated prior is the (1 - p0) quantile
-of the critical priors. The quantiles are then fitted with
+What is calibrated
+------------------
+The Bayesian blocks split a light curve into a new block only if this
+improves the fitness by more than ``ncp_prior``. On a light curve of pure
+noise every split is a false positive. We want the ``ncp_prior`` for which a
+light curve of pure noise with N bins is split with probability ``p0``.
 
-    ncp_prior = c0 + c1 ln(ln N) + (c2 + c3 ln(ln N)) ln(p0)
+How
+---
+1. Simulate light curves of pure noise: N bins of standard normal noise
+   (sigma = 1, exposure = 1, background = 0). The Gaussian fitness only
+   depends on the data in units of sigma, so this holds for any noise level.
+2. For each light curve, find its *critical prior* by bisection: the largest
+   ``ncp_prior`` that still splits it.
+3. A light curve is split if ``ncp_prior`` is below its critical prior. So the
+   prior that splits a fraction ``p0`` of the light curves is the (1 - p0)
+   quantile of the critical priors.
+4. Fit these quantiles, for all N and p0, with
 
-and the realized false-positive rate of the fitted formula is printed.
+       ncp_prior = c0 + c1 ln(ln N) + (c2 + c3 ln(ln N)) ln(p0)
 
-The dynamic program here is a vectorized copy (over simulations) of the one in
-``gdt.misc.bayesian_blocks``; ``check`` verifies that both give the same
-answer.
+5. Print the false positive rate that the fitted formula gives on the
+   simulations, to compare with p0.
+
+The coefficients go in ``_GAUSSIAN_NCP_PRIOR_COEFFS`` in
+``gdt/misc/bayesian_blocks.py``. With the settings below, ``simulate`` and
+``fit`` reproduce the current ones.
 
 Usage
 -----
-    python tools/calibrate_gaussian_ncp_prior.py simulate thresholds.npz   # ~25 min
-    python tools/calibrate_gaussian_ncp_prior.py fit thresholds.npz
-    python tools/calibrate_gaussian_ncp_prior.py check
-
-``simulate`` with the default seed and sizes reproduces the coefficients
-stored in ``gdt.misc.bayesian_blocks._GAUSSIAN_NCP_PRIOR_COEFFS``.
+    python tools/calibrate_gaussian_ncp_prior.py simulate critical_priors.npz   # ~25 min
+    python tools/calibrate_gaussian_ncp_prior.py fit critical_priors.npz
+    python tools/calibrate_gaussian_ncp_prior.py check   # this script vs gdt, a few seconds
 """
 import argparse
 import time
 
 import numpy as np
 
-# (N, number of simulations) used for the published coefficients
-SIZES = [(32, 4000), (64, 4000), (128, 4000), (256, 4000), (512, 4000),
-         (1024, 4000), (2048, 2500), (4096, 1500)]
-P0S = np.array([0.3, 0.2, 0.1, 0.05, 0.02, 0.01])
+# ---- Settings ----
+
+# Number of bins N of the light curves, and number of simulated light curves for each N
+N_SIMULATIONS = {32: 4000, 64: 4000, 128: 4000, 256: 4000, 512: 4000,
+                 1024: 4000, 2048: 2500, 4096: 1500}
+
+# False positive rates used in the fit: the calibrated range is 0.01 <= p0 <= 0.3
+P0_VALUES = np.array([0.3, 0.2, 0.1, 0.05, 0.02, 0.01])
+
+SEED = 1
+
+# Light curves processed together (limits the memory)
 CHUNK = 500
 
 
-def more_than_one_block(z, ncp_prior):
-    """Optimal partition of each row of ``z`` (unit exposure and sigma, zero
-    background) with a per-row ``ncp_prior``; True where it has > 1 block."""
-    nsim, n = z.shape
-    # reverse cumulative sums: fitness of block [i, R] = b**2 / (2 a)
-    cs = np.concatenate([np.cumsum(z[:, ::-1], axis=1)[:, ::-1],
-                         np.zeros((nsim, 1))], axis=1)
-    acs = np.arange(n, -1, -1, dtype=float)
-    best = np.zeros((nsim, n))
-    last = np.zeros((nsim, n), dtype=int)
-    rows = np.arange(nsim)
-    for r in range(n):
-        b = cs[:, :r + 1] - cs[:, r + 1:r + 2]
-        a = acs[:r + 1] - acs[r + 1]
-        total = b ** 2 / (2 * a) - ncp_prior[:, None]
-        total[:, 1:] += best[:, :r]
+# ---- Steps 1-2: simulations and critical priors ----
+
+def is_split(z, ncp_prior):
+    """
+    Bayesian blocks of many light curves at once.
+
+    Same dynamic program as ``bayesian_blocks_gaussian``, with sigma = 1,
+    exposure = 1 and zero background, so that the fitness of a block is
+    (sum of the counts in the block)^2 / (2 * number of bins).
+
+    Args:
+        z (array): Counts, one light curve per row, shape (number of light curves, N)
+        ncp_prior (array): Prior for each light curve
+
+    Return:
+        array of bool: True where the light curve is split into more than one block
+    """
+    n_lc, n = z.shape
+
+    # Sum over the block [i, R] from cumulative sums from the end:
+    # z_tail[:, i] is the sum of z[:, i:], so the block sum is z_tail[:, i] - z_tail[:, R + 1]
+    z_tail = np.concatenate([np.cumsum(z[:, ::-1], axis=1)[:, ::-1],
+                             np.zeros((n_lc, 1))], axis=1)
+    n_tail = np.arange(n, -1, -1, dtype=float)
+
+    # best[:, R]: total fitness of the best partition of the bins 0..R
+    # last[:, R]: first bin of the last block of that partition
+    best = np.zeros((n_lc, n))
+    last = np.zeros((n_lc, n), dtype=int)
+    rows = np.arange(n_lc)
+
+    for R in range(n):
+        # Fitness of the last block [i, R] for every start i, plus the best
+        # partition of the bins before it
+        block_sum = z_tail[:, :R + 1] - z_tail[:, R + 1:R + 2]
+        block_size = n_tail[:R + 1] - n_tail[R + 1]
+        total = block_sum ** 2 / (2 * block_size) - ncp_prior[:, None]
+        total[:, 1:] += best[:, :R]
+
         i = total.argmax(axis=1)
-        last[:, r] = i
-        best[:, r] = total[rows, i]
+        last[:, R] = i
+        best[:, R] = total[rows, i]
+
+    # The light curve is one block only if its last block starts at bin 0
     return last[:, n - 1] > 0
 
 
 def critical_prior(z, lo=0., hi=40., steps=14):
-    """Bisection of the largest ncp_prior that still gives > 1 block."""
+    """
+    Largest ncp_prior that still splits each light curve (row of ``z``),
+    found by bisection between ``lo`` and ``hi``. 14 steps give a precision
+    of 40 / 2^14 = 0.002.
+    """
     lo = np.full(z.shape[0], lo)
     hi = np.full(z.shape[0], hi)
+
     for _ in range(steps):
         mid = 0.5 * (lo + hi)
-        more = more_than_one_block(z, mid)
-        lo = np.where(more, mid, lo)
-        hi = np.where(more, hi, mid)
+        split = is_split(z, mid)
+        # Split: the critical prior is above mid. Not split: below mid.
+        lo = np.where(split, mid, lo)
+        hi = np.where(split, hi, mid)
+
     return 0.5 * (lo + hi)
 
 
-def simulate(outfile, seed=1, sizes=SIZES):
+def simulate(outfile, n_simulations=N_SIMULATIONS, seed=SEED):
+    """
+    Critical priors of pure-noise light curves, for each N. Saved in
+    ``outfile`` (one array per N) after each N, so a long run can be
+    inspected while it runs.
+    """
     rng = np.random.default_rng(seed)
-    res = {}
-    for n, nsim in sizes:
-        t0 = time.time()
-        thr = []
-        for start in range(0, nsim, CHUNK):
-            z = rng.standard_normal((min(CHUNK, nsim - start), n))
-            thr.append(critical_prior(z))
-        res[str(n)] = np.concatenate(thr)
-        np.savez(outfile, **res)  # save after each N
-        q = ' '.join('%.3f' % np.quantile(res[str(n)], 1 - p) for p in P0S)
-        print(f'N={n:5d} nsim={nsim:5d} quantiles(p0={P0S.tolist()}): {q} '
-              f'[{time.time() - t0:.0f} s]', flush=True)
+    critical = {}
+
+    for n, n_sim in n_simulations.items():
+        t_start = time.time()
+
+        values = []
+        for start in range(0, n_sim, CHUNK):
+            z = rng.standard_normal((min(CHUNK, n_sim - start), n))
+            values.append(critical_prior(z))
+
+        critical[str(n)] = np.concatenate(values)
+        np.savez(outfile, **critical)
+
+        quantiles = ' '.join(f'{np.quantile(critical[str(n)], 1 - p0):.3f}' for p0 in P0_VALUES)
+        print(f'N = {n:5d}, {n_sim:5d} light curves. ncp_prior for p0 = {P0_VALUES.tolist()}: '
+              f'{quantiles}  [{time.time() - t_start:.0f} s]', flush=True)
 
 
-def design(n, p0):
+# ---- Steps 3-5: fit ----
+
+def design_matrix(n, p0):
+    """Columns of the formula: 1, ln(ln N), ln(p0), ln(p0) ln(ln N)"""
     lnlnn = np.log(np.log(n))
-    lnp = np.log(p0)
-    return np.column_stack([np.ones_like(lnlnn), lnlnn, lnp, lnp * lnlnn])
+    lnp0 = np.log(p0)
+    return np.column_stack([np.ones_like(lnlnn), lnlnn, lnp0, lnp0 * lnlnn])
 
 
 def fit(infile):
-    d = np.load(infile)
-    sizes = sorted(int(k) for k in d.files)
-    n = np.repeat(sizes, P0S.size).astype(float)
-    p0 = np.tile(P0S, len(sizes))
-    q = np.array([np.quantile(d[str(int(ni))], 1 - pi) for ni, pi in zip(n, p0)])
-    coeffs, *_ = np.linalg.lstsq(design(n, p0), q, rcond=None)
+    """Fit the formula to the quantiles of the critical priors saved by simulate()"""
+    critical = np.load(infile)
+    sizes = sorted(int(k) for k in critical.files)
+
+    # Step 3: ncp_prior that splits a fraction p0 of the light curves, for each (N, p0)
+    n = np.repeat(sizes, P0_VALUES.size).astype(float)
+    p0 = np.tile(P0_VALUES, len(sizes))
+    target = np.array([np.quantile(critical[str(int(ni))], 1 - pi) for ni, pi in zip(n, p0)])
+
+    # Step 4: least squares fit
+    coeffs, *_ = np.linalg.lstsq(design_matrix(n, p0), target, rcond=None)
+
     print('coefficients (c0, c1, c2, c3):',
           np.array2string(coeffs, precision=4, separator=', '))
-    print('\nrealized false-positive rate with the fitted prior')
-    print('    N  ' + '  '.join(f'p0={p:<5}' for p in P0S))
+
+    # Step 5: false positive rate with the fitted formula = fraction of the
+    # light curves whose critical prior is above the formula
+    print('\nfalse positive rate with the fitted prior (to compare with p0)')
+    print('    N  ' + '  '.join(f'p0={p:<5}' for p in P0_VALUES))
     for ni in sizes:
-        ncp = design(np.full(P0S.size, float(ni)), P0S) @ coeffs
-        real = [np.mean(d[str(ni)] > c) for c in ncp]
-        print(f'{ni:5d}  ' + '  '.join(f'{r:<8.4f}' for r in real))
+        ncp_prior = design_matrix(np.full(P0_VALUES.size, float(ni)), P0_VALUES) @ coeffs
+        rate = [np.mean(critical[str(ni)] > c) for c in ncp_prior]
+        print(f'{ni:5d}  ' + '  '.join(f'{r:<8.4f}' for r in rate))
+
     return coeffs
 
 
-def check(nsim=20, n=64, seed=0):
-    """Compare the vectorized DP with gdt's bayesian_blocks_gaussian."""
+# ---- Check ----
+
+def check(n_lc=20, n=64, seed=0):
+    """
+    Check that is_split() gives the same result as gdt's bayesian_blocks_gaussian:
+    just below its critical prior a light curve must be split, just above it not.
+    """
     from gdt.core.data_primitives import TimeBins
     from gdt.misc.bayesian_blocks import bayesian_blocks_gaussian
+
     rng = np.random.default_rng(seed)
-    z = rng.standard_normal((nsim, n))
-    thr = critical_prior(z, steps=30)
+    z = rng.standard_normal((n_lc, n))
+    critical = critical_prior(z, steps=30)
+
     edges = np.arange(n + 1, dtype=float)
     ok = True
-    for zi, t in zip(z, thr):
-        lc = TimeBins(zi, edges[:-1], edges[1:], np.ones(n),
-                      count_uncerts=np.ones(n))
-        below = bayesian_blocks_gaussian(lc, ncp_prior=t - 1e-4).size > 2
-        above = bayesian_blocks_gaussian(lc, ncp_prior=t + 1e-4).size > 2
-        ok &= below and not above
-    print('vectorized DP matches bayesian_blocks_gaussian:', bool(ok))
+    for zi, c in zip(z, critical):
+        lc = TimeBins(zi, edges[:-1], edges[1:], np.ones(n), count_uncerts=np.ones(n))
+        split_below = bayesian_blocks_gaussian(lc, ncp_prior=c - 1e-4).size > 2
+        split_above = bayesian_blocks_gaussian(lc, ncp_prior=c + 1e-4).size > 2
+        ok &= split_below and not split_above
+
+    print('this script and bayesian_blocks_gaussian agree:', bool(ok))
     return ok
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='cmd', required=True)
-    p = sub.add_parser('simulate', help='simulate critical priors')
+    p = sub.add_parser('simulate', help='simulate the critical priors')
     p.add_argument('outfile')
-    p.add_argument('--seed', type=int, default=1)
+    p.add_argument('--seed', type=int, default=SEED)
     p.add_argument('--quick', action='store_true',
-                   help='small run (N <= 256, 300 simulations) for testing')
-    p = sub.add_parser('fit', help='fit the prior formula')
+                   help='small run for testing (N <= 256, 300 light curves)')
+    p = sub.add_parser('fit', help='fit the formula of the prior')
     p.add_argument('infile')
-    sub.add_parser('check', help='check the DP against gdt')
+    sub.add_parser('check', help='compare this script with bayesian_blocks_gaussian')
     args = parser.parse_args()
 
     if args.cmd == 'simulate':
-        sizes = [(n, 300) for n, _ in SIZES if n <= 256] if args.quick else SIZES
-        simulate(args.outfile, seed=args.seed, sizes=sizes)
+        if args.quick:
+            n_simulations = {n: 300 for n in N_SIMULATIONS if n <= 256}
+        else:
+            n_simulations = N_SIMULATIONS
+        simulate(args.outfile, n_simulations, seed=args.seed)
     elif args.cmd == 'fit':
         fit(args.infile)
     else:

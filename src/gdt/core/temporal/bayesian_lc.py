@@ -18,9 +18,10 @@ from scipy.signal import peak_prominences, argrelmax
 
 _LIKELIHOODS = ('poisson', 'gaussian')
 
-# Defaults of the options added to compute_bayesian_blocks() after the original
-# version. They are stored in _bb_args (and passed again in duration_error())
-# only if they differ from these values, so existing code sees no change.
+# Options added to compute_bayesian_blocks() for the Gaussian likelihood, with
+# their defaults. They are stored in _bb_args (which duration_error() passes
+# again) only when they differ from the default: so for existing code _bb_args
+# keeps the four original keys.
 _NEW_ARGS_DEFAULTS = {'max_order': 2,
                       'min_bkg_side': None,
                       'min_significance': None,
@@ -29,19 +30,12 @@ _NEW_ARGS_DEFAULTS = {'max_order': 2,
                       'signal_poisson': True,
                       'refit_sigma': False}
 
-# If the signal is declared truncated, warn when the edge Bayesian block is
-# less significant than this (number of sigmas) with respect to the
-# extrapolated background
+# With truncated = 'start' or 'end': warn if the edge Bayesian block is less
+# than this number of sigmas above the extrapolated background
 _TRUNCATION_WARNING_SIGNIFICANCE = 3.
 
-
-class _NoSignalError(RuntimeError):
-    """
-    No signal peak was found. Carries the state of the last iteration.
-    """
-    def __init__(self, state):
-        super().__init__("Could not identify signal.")
-        self.state = state
+_NO_SIGNAL_MESSAGE = ("Could not identify signal. Try with a different "
+                      "false positive rate or signal range initial guess.")
 
 
 def estimate_gaussian_uncertainty(lc, method = 'mad', time_range = None, order = 1):
@@ -79,6 +73,10 @@ def estimate_gaussian_uncertainty(lc, method = 'mad', time_range = None, order =
         array: Uncertainty for each bin of ``lc``. Zero for bins with zero exposure.
     """
 
+    # The model: the rate of bin n has noise sigma_0 / sqrt(e_n), i.e. the
+    # counts have noise sigma_0 * sqrt(e_n). The methods below estimate sigma_0.
+
+    # 1. Bins used for the estimate: those with exposure in time_range
     if time_range is None:
         if method == 'window':
             raise ValueError("time_range is required for the 'window' method")
@@ -91,14 +89,19 @@ def estimate_gaussian_uncertainty(lc, method = 'mad', time_range = None, order =
     rates = lc_est.counts[valid] / exposure[valid]
     exposure = exposure[valid]
 
+    # 2. sigma_0
     if method == 'mad':
 
         if rates.size < 3:
             raise ValueError("Not enough bins to estimate the uncertainty")
 
-        # Var(r_n) = sigma_0^2 / e_n
+        # Difference of adjacent rates, divided by its expected noise
+        # sigma_0 * sqrt(1/e_n + 1/e_{n+1}): white noise with standard deviation sigma_0.
+        # A slow trend cancels in the difference.
         diff = np.diff(rates) / np.sqrt(1 / exposure[1:] + 1 / exposure[:-1])
 
+        # Robust standard deviation: 1.4826 * median absolute deviation.
+        # A transient in a minority of the bins does not change it much.
         sigma0 = 1.4826 * np.median(np.abs(diff - np.median(diff)))
 
     elif method == 'window':
@@ -107,12 +110,16 @@ def estimate_gaussian_uncertainty(lc, method = 'mad', time_range = None, order =
             raise ValueError("Not enough bins in time_range to fit a "
                              f"polynomial of order {order}")
 
+        # Fit a polynomial to the rates. polyfit wants weights 1 / (noise of each
+        # rate), which is proportional to sqrt(e_n). Times are centered to keep
+        # the fit well conditioned.
         times = lc_est.centroids[valid]
         times = times - np.mean(times)
 
         coeff = np.polyfit(times, rates, order, w = np.sqrt(exposure))
         residuals = rates - np.polyval(coeff, times)
 
+        # sigma_0^2 = weighted sum of squared residuals / degrees of freedom
         sigma0 = np.sqrt(np.sum(exposure * residuals**2) / (rates.size - order - 1))
 
     else:
@@ -122,6 +129,7 @@ def estimate_gaussian_uncertainty(lc, method = 'mad', time_range = None, order =
         raise RuntimeError("Could not estimate the uncertainty (result is zero "
                            "or not finite)")
 
+    # 3. Uncertainty of the counts of every bin of the full light curve
     return sigma0 * np.sqrt(np.clip(lc.exposure, 0, None))
 
 
@@ -266,6 +274,7 @@ class BayesianBlocksLightcurve:
                          'signal_range':signal_range,
                          'max_iter':max_iter}
 
+        # The new options are stored only if they are not the default (see _NEW_ARGS_DEFAULTS)
         new_args = {'max_order':max_order,
                     'min_bkg_side':min_bkg_side,
                     'min_significance':min_significance,
@@ -280,7 +289,7 @@ class BayesianBlocksLightcurve:
         if truncated not in (None, 'start', 'end'):
             raise ValueError("truncated must be None, 'start' or 'end'")
 
-        # (truncated at start, truncated at end)
+        # From here on, truncated is a pair: (truncated at start, truncated at end)
         truncated = (truncated == 'start', truncated == 'end')
 
         # Standarize input
@@ -297,47 +306,37 @@ class BayesianBlocksLightcurve:
             bkg_times = [(lc.range[0], signal_range[0]),
                          (signal_range[-1], lc.range[-1])]
 
-            # If truncated, only the background on the opposite side
+            # A truncated signal has no background on its truncated side
             if truncated[0]:
                 bkg_times = bkg_times[1:]
             elif truncated[1]:
                 bkg_times = bkg_times[:1]
 
-            # The initial guess might extend beyond the light curve
+            # Drop the empty intervals: the initial guess might extend beyond the light curve
             bkg_times = [(ti, tf) for ti, tf in bkg_times if tf > ti]
 
             if len(bkg_times) == 0:
                 raise ValueError("signal_range leaves no background in the light curve")
 
-        iter_args = dict(p0 = p0,
-                         buffer_blocks = buffer_blocks,
-                         max_iter = max_iter,
-                         max_order = max_order,
-                         min_bkg_side = min_bkg_side,
-                         min_significance = min_significance,
-                         trigger_time = trigger_time,
-                         signal_poisson = signal_poisson,
-                         refit_sigma = refit_sigma)
-
-        failed_state = None
-
-        try:
-            state = self._iterate(bkg_times, truncated, signal_range, **iter_args)
-        except _NoSignalError as e:
-            failed_state = e.state
-
-        if failed_state is not None:
-
-            self._set_state(failed_state)
-
-            raise RuntimeError("Could not identify signal. Try with a different "
-                               "false positive rate or signal range initial guess.")
+        # Iterative method. If no signal is found, the result of the last
+        # iteration is cached and a RuntimeError is raised.
+        state = self._iterate(bkg_times, truncated, signal_range,
+                              p0 = p0,
+                              buffer_blocks = buffer_blocks,
+                              max_iter = max_iter,
+                              max_order = max_order,
+                              min_bkg_side = min_bkg_side,
+                              min_significance = min_significance,
+                              trigger_time = trigger_time,
+                              signal_poisson = signal_poisson,
+                              refit_sigma = refit_sigma)
 
         # Cache
         self._set_state(state)
 
         signal_range = state['signal_range']
 
+        # Checks on the result. They only log, they do not change it.
         if any(truncated):
             edge_significance = self._edge_significance(state)
 
@@ -356,7 +355,7 @@ class BayesianBlocksLightcurve:
 
     def _set_state(self, state):
         """
-        Cache the result of one hypothesis
+        Cache the result of an iteration (see _iterate())
         """
         self._signal_range = state['signal_range']
         self._bkg_times = state['bkg_times']
@@ -373,29 +372,40 @@ class BayesianBlocksLightcurve:
                  min_bkg_side, min_significance, trigger_time, signal_poisson,
                  refit_sigma):
         """
-        Iterative background fitting and Bayesian blocks, for a given hypothesis
-        about the signal being truncated at the (start, end) of the light curve,
-        starting from the initial guess ``signal_range`` (can be None).
-        See ``compute_bayesian_blocks()``
+        Iterative background fitting and Bayesian blocks, starting from the
+        background intervals ``bkg_times``. See ``compute_bayesian_blocks()``.
+
+        Each iteration:
+
+        1. fits the background polynomial in ``bkg_times``;
+        2. computes the Bayesian blocks of the light curve on top of it;
+        3. takes the blocks that are local maxima of the excess rate as signal peaks;
+        4. sets the signal range around the peaks;
+        5. sets the new ``bkg_times`` outside the signal range plus a buffer.
+
+        It stops when ``bkg_times`` repeats.
 
         Return:
-            dict: State after convergence
+            dict: State of the last iteration (see _set_state())
         """
 
         lc = self.lightcurve
         gaussian = self._likelihood == 'gaussian'
 
-        # Gaussian noise and signal counts. The latter are used to add the
-        # Poisson variance of the signal.
+        # Gaussian likelihood only:
+        # - sigma_input: background noise of each bin given by the user. Zero for
+        #   bins without exposure: they have no information, and their
+        #   uncertainty might be NaN or inf.
+        # - sigma_bkg: sigma_input, rescaled if refit_sigma.
+        # - sigma_total: noise used by the Bayesian blocks, sigma_bkg plus the
+        #   Poisson noise of the signal if signal_poisson.
+        # - signal_counts: signal counts in each bin, from the previous iteration.
         if gaussian:
-            # Bins without exposure carry no information. Their uncertainty
-            # might be NaN or inf, which would propagate to the block sums.
             sigma_input = np.where(lc.exposure > 0,
                                    np.asarray(lc.count_uncertainty, dtype = float), 0.)
         else:
             sigma_input = None
 
-        sigma_scale = 1.
         sigma_bkg = sigma_input
         sigma_total = sigma_input
         signal_counts = np.zeros(lc.size)
@@ -406,22 +416,11 @@ class BayesianBlocksLightcurve:
         for i in range(max_iter):
 
             # ---- Fit bkg ------
-            max_order_i = max_order
-
-            if any(truncated):
-                # Extrapolation. Higher orders diverge quickly.
-                max_order_i = min(max_order_i, 1)
-
-            if (min_bkg_side is not None and len(bkg_times) == 2 and
-                min(tf - ti for ti, tf in bkg_times) < min_bkg_side):
-                max_order_i = min(max_order_i, 1)
-
+            # The polynomial order starts at 0 and grows by one at each iteration
+            max_order_i = self._max_bkg_order(bkg_times, truncated, max_order, min_bkg_side)
             order = min(max_order_i, i)
 
             bkg_model, sigma_scale = self._fit_background(bkg_times, order, refit_sigma)
-
-            if gaussian:
-                sigma_bkg = sigma_scale * sigma_input
 
             bkg_rate, bkg_rate_err = bkg_model.interpolate(lc.lo_edges, lc.hi_edges)
 
@@ -431,11 +430,15 @@ class BayesianBlocksLightcurve:
 
             if gaussian:
 
+                # Noise of each bin
+                sigma_bkg = sigma_scale * sigma_input
+
                 if signal_poisson:
                     sigma_total = np.sqrt(sigma_bkg**2 + signal_counts)
                 else:
                     sigma_total = sigma_bkg
 
+                # Blocks of constant excess rate over the background
                 lc_sigma = TimeBins(counts = lc.counts,
                                     lo_edges = lc.lo_edges,
                                     hi_edges = lc.hi_edges,
@@ -463,9 +466,12 @@ class BayesianBlocksLightcurve:
                                   count_uncerts = lc.count_uncertainty)
             lc_bayes_bkg_sub = lc_bkg_sub.rebin(rebin_by_edge_index, bb_index)
 
+            # Significance of the excess of each block (bb_significance property)
             bb_significance = self._block_significance(lc_bayes_bkg_sub.counts, bb_index,
                                                        self._null_variance(bkg_counts, sigma_bkg))
 
+            # Result of this iteration, cached at the end (see _set_state()).
+            # signal_range and bkg_times are still those used in this iteration.
             state = dict(signal_range = signal_range,
                          bkg_times = bkg_times,
                          bkg_model = bkg_model,
@@ -475,49 +481,32 @@ class BayesianBlocksLightcurve:
                          truncated = truncated,
                          sigma_bkg = sigma_bkg,
                          sigma_total = sigma_total,
-                         bb_significance = bb_significance,
-                         order = order)
+                         bb_significance = bb_significance)
 
             # ----- Find peaks ----
             bb_rates = lc_bayes_bkg_sub.rates
 
             peaks = argrelmax(bb_rates)[0]
 
-            if bb_rates.size > 1:
-                # If truncated, the signal might peak before the start or after the end
-                edge_peaks = []
-                if truncated[0] and bb_rates[0] > bb_rates[1]:
-                    edge_peaks += [0]
-                if truncated[1] and bb_rates[-1] > bb_rates[-2]:
-                    edge_peaks += [bb_rates.size - 1]
-                if len(edge_peaks) > 0:
-                    peaks = np.sort(np.append(peaks, edge_peaks)).astype(int)
-
-            if min_significance is not None and len(peaks) > 0:
-                good_peaks = peaks[bb_significance[peaks] >= min_significance]
-
-                if len(good_peaks) == 0 and trigger_time is not None:
-                    # Keep the peak closest to the trigger
-                    peak_times = lc_bayes.centroids[peaks]
-                    good_peaks = peaks[[np.argmin(np.abs(peak_times - trigger_time))]]
-                    logger.info("No peak above the minimum significance. "
-                                "Using the one closest to the trigger time.")
-
-                peaks = good_peaks
+            # Options: edge peaks of a truncated signal, minimum significance
+            peaks = self._select_peaks(peaks, bb_rates, bb_significance, lc_bayes.centroids,
+                                       truncated, min_significance, trigger_time)
 
             if len(peaks) == 0:
                 # Need least 1 peak
 
                 if gaussian and order < max_order_i and i < max_iter - 1:
-                    # A strong background trend can hide the signal for low
-                    # polynomial orders. Try again with a higher order.
+                    # A strong background trend can hide the signal when the
+                    # polynomial order is low: try again with the next order.
                     # (Not done for the Poisson likelihood, to keep its original behaviour)
                     continue
 
-                raise _NoSignalError(state)
+                self._set_state(state)
+
+                raise RuntimeError(_NO_SIGNAL_MESSAGE)
 
             with warnings.catch_warnings():
-                # Edge peaks have zero prominence on the edge side
+                # Edge peaks of a truncated signal have zero prominence on the edge side
                 warnings.simplefilter('ignore')
                 _, left_base, right_base = peak_prominences(bb_rates, peaks)
 
@@ -528,6 +517,7 @@ class BayesianBlocksLightcurve:
             new_start_signal = bb_index[leftmost_base + 1]
             new_stop_signal = bb_index[rightmost_base]
 
+            # A truncated signal extends to the edge of the light curve
             if truncated[0]:
                 new_start_signal = 0
             if truncated[1]:
@@ -541,6 +531,7 @@ class BayesianBlocksLightcurve:
             # Do not remove more than half the distance to the ends
             block_widths = lc_bayes.widths
 
+            # No buffer on a truncated side: there is no background there
             new_start, new_stop = 0, lc.size - 1
 
             if not truncated[0]:
@@ -560,6 +551,7 @@ class BayesianBlocksLightcurve:
             bkgex_tstart = max(bkgex_tstart, lc.lo_edges[bb_index[1]])
             bkgex_tstop = min(bkgex_tstop, lc.hi_edges[bb_index[-2]-1])
 
+            # Background on both sides, except the truncated one
             bkg_times = []
 
             if not truncated[0]:
@@ -568,11 +560,15 @@ class BayesianBlocksLightcurve:
             if not truncated[1]:
                 bkg_times += [(bkgex_tstop, lc.hi_edges[-1])]
 
-            # ---- Signal counts, for the variance in the next iteration -----
+            # ---- Gaussian likelihood: signal counts, for the noise of the next iteration -----
+            # Excess rate of the block containing each bin, times the bin exposure.
+            # Only inside the signal range and only positive. Taken from the blocks,
+            # not from the counts of each bin, so the noise is not biased by the
+            # fluctuations of the data.
             if gaussian and signal_poisson:
-                bb_excess_counts = (lc_bayes_bkg_sub.rates[np.repeat(np.arange(bb_index.size - 1),
-                                                                     np.diff(bb_index))]
-                                    * lc.exposure)
+                block_of_bin = np.repeat(np.arange(bb_index.size - 1), np.diff(bb_index))
+                bb_excess_counts = lc_bayes_bkg_sub.rates[block_of_bin] * lc.exposure
+
                 signal_counts = np.zeros(lc.size)
                 signal_counts[new_start_signal:new_stop_signal] = \
                     np.clip(bb_excess_counts[new_start_signal:new_stop_signal], 0, None)
@@ -594,21 +590,90 @@ class BayesianBlocksLightcurve:
 
         return state
 
-    def _fit_background(self, bkg_times, order, refit_sigma = False, sigma_scale = 1.):
+    @staticmethod
+    def _max_bkg_order(bkg_times, truncated, max_order, min_bkg_side):
+        """
+        Maximum order of the background polynomial: ``max_order``, limited to 1
+        if the background is extrapolated (truncated signal) or if one of the
+        two background intervals is shorter than ``min_bkg_side``. In both
+        cases a higher order is not constrained by the data.
+        """
+
+        order = max_order
+
+        if any(truncated):
+            order = min(order, 1)
+
+        if (min_bkg_side is not None and len(bkg_times) == 2 and
+            min(tf - ti for ti, tf in bkg_times) < min_bkg_side):
+            order = min(order, 1)
+
+        return order
+
+    @staticmethod
+    def _select_peaks(peaks, bb_rates, bb_significance, bb_centroids, truncated,
+                      min_significance, trigger_time):
+        """
+        Apply the options of compute_bayesian_blocks() to the peaks of the
+        Bayesian blocks (local maxima of the excess rate).
+
+        Args:
+            peaks (array): Block indices of the local maxima
+            bb_rates (array): Excess rate over the background of each block
+            bb_significance (array): Significance of the excess of each block
+            bb_centroids (array): Center time of each block
+            truncated (tuple): (truncated at start, truncated at end)
+            min_significance (float or None)
+            trigger_time (float or None)
+
+        Return:
+            array: Block indices of the peaks
+        """
+
+        # 1. A truncated signal can peak beyond the edge of the light curve: the
+        #    edge block is a peak if it is higher than its neighbour.
+        if bb_rates.size > 1:
+            edge_peaks = []
+            if truncated[0] and bb_rates[0] > bb_rates[1]:
+                edge_peaks += [0]
+            if truncated[1] and bb_rates[-1] > bb_rates[-2]:
+                edge_peaks += [bb_rates.size - 1]
+            if len(edge_peaks) > 0:
+                peaks = np.sort(np.append(peaks, edge_peaks)).astype(int)
+
+        # 2. Drop the peaks below min_significance. If none is left, keep the
+        #    one closest to the trigger time, if given.
+        if min_significance is not None and len(peaks) > 0:
+            good_peaks = peaks[bb_significance[peaks] >= min_significance]
+
+            if len(good_peaks) == 0 and trigger_time is not None:
+                peak_times = bb_centroids[peaks]
+                good_peaks = peaks[[np.argmin(np.abs(peak_times - trigger_time))]]
+                logger.info("No peak above the minimum significance. "
+                            "Using the one closest to the trigger time.")
+
+            peaks = good_peaks
+
+        return peaks
+
+    def _fit_background(self, bkg_times, order, refit_sigma = False):
         """
         Fit the background polynomial in the given time ranges.
+
+        * Poisson likelihood: :class:`Polynomial`.
+        * Gaussian likelihood: :class:`PolynomialGaussian`, a least squares fit
+          with weights 1/sigma^2. With ``refit_sigma``, sigma is rescaled so that
+          chi2/dof = 1, and the fit is repeated with the rescaled sigma.
 
         Args:
             bkg_times (list): List of (tstart, tstop)
             order (int): Polynomial order
-            refit_sigma (bool): Gaussian likelihood only: rescale the
-                uncertainties by sqrt(chi2/dof)
-            sigma_scale (float): Gaussian likelihood only: factor applied to the
-                uncertainties of the light curve. Ignored if ``refit_sigma``
+            refit_sigma (bool): Gaussian likelihood only. See above.
 
         Return:
             (bkg_model, sigma_scale): Background model, and factor applied to
-                the uncertainties of the light curve (None for Poisson)
+                the uncertainties of the light curve (1 if not refit_sigma, None
+                for Poisson)
         """
 
         lc = self.lightcurve
@@ -626,8 +691,9 @@ class BayesianBlocksLightcurve:
 
             return bkg_model, None
 
-        # Gaussian
+        # Gaussian likelihood
         def fit(scale):
+            """Weighted least squares, with the uncertainties multiplied by scale"""
             bkg_model = PolynomialGaussian(counts = lc_bkg_times.counts[:,np.newaxis],
                                            tstart = lc_bkg_times.lo_edges,
                                            tstop = lc_bkg_times.hi_edges,
@@ -636,11 +702,13 @@ class BayesianBlocksLightcurve:
             bkg_model.fit(order = order)
             return bkg_model
 
-        if not refit_sigma:
-            return fit(sigma_scale), sigma_scale
-
+        # 1. Fit with the uncertainties given by the user
         bkg_model = fit(1.)
 
+        if not refit_sigma:
+            return bkg_model, 1.
+
+        # 2. Scale that makes chi2/dof = 1
         dof = bkg_model.dof.item()
 
         if dof <= 0:
@@ -649,14 +717,16 @@ class BayesianBlocksLightcurve:
 
         sigma_scale = np.sqrt(bkg_model.statistic.item() / dof)
 
-        # Same coefficients, consistent covariance
+        # 3. Fit again with the rescaled uncertainties: the coefficients are the
+        #    same, the covariance becomes consistent with the scatter of the data
         bkg_model = fit(sigma_scale)
 
         return bkg_model, sigma_scale
 
     def _null_variance(self, bkg_counts, sigma_bkg):
         """
-        Variance of the counts in each bin under the background-only hypothesis
+        Variance of the counts in each bin if there is only background:
+        sigma_bkg^2 for the Gaussian likelihood, the background counts for Poisson
         """
         if self._likelihood == 'gaussian':
             return sigma_bkg**2
@@ -666,7 +736,9 @@ class BayesianBlocksLightcurve:
     @staticmethod
     def _block_significance(excess_counts, bb_index, null_variance, extra_variance = 0):
         """
-        Significance of the excess counts in each block over the background
+        Significance of the excess counts in each block over the background:
+        excess / sqrt(variance), where the variance is the sum of null_variance
+        over the bins of the block, plus extra_variance
 
         Args:
             excess_counts (array): Background-subtracted counts in each block
@@ -679,6 +751,7 @@ class BayesianBlocksLightcurve:
         Return:
             array
         """
+        # Sum of the variance over each block, from the cumulative sum at the block edges
         variance = np.diff(np.append(0, np.cumsum(null_variance))[bb_index]) + extra_variance
 
         significance = np.zeros(excess_counts.size)
@@ -696,6 +769,7 @@ class BayesianBlocksLightcurve:
         lc = self.lightcurve
         bb_index = state['bb_index']
 
+        # Bins of the edge block
         if state['truncated'][0]:
             start, stop = bb_index[0], bb_index[1]
         else:
@@ -704,6 +778,7 @@ class BayesianBlocksLightcurve:
         bkg_rate, bkg_rate_err = state['bkg_model'].interpolate(lc.lo_edges[start:stop].copy(),
                                                                 lc.hi_edges[start:stop].copy())
 
+        # Background extrapolated in the edge block
         exposure = lc.exposure[start:stop]
         bkg_counts = bkg_rate.flatten() * exposure
 
@@ -1078,6 +1153,9 @@ class BayesianBlocksLightcurve:
 
         gaussian = self._likelihood == 'gaussian'
 
+        # Gaussian likelihood: the simulated counts are background + signal +
+        # Gaussian noise with sigma_bkg. The signal (excess of the blocks in the
+        # signal range) is Poisson-fluctuated if signal_poisson.
         if gaussian:
             signal_counts = np.clip(mean_counts - bkg_counts, 0, None)
             signal_poisson = self._bb_args.get('signal_poisson', True)
@@ -1111,6 +1189,7 @@ class BayesianBlocksLightcurve:
                                   hi_edges = lc_sim.hi_edges,
                                   exposure = lc_sim.exposure)
 
+            # Same likelihood and options as the original light curve
             if gaussian:
                 bb_lc_sim = self.__class__(lc_sim, likelihood = self._likelihood)
             else:

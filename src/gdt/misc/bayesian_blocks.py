@@ -130,31 +130,33 @@ def _optimal_partition(size, block_fitness, ncp_prior):
     return change_points
 
 
-# Coefficients of the empirical prior for Gaussian data. See gaussian_ncp_prior()
+# ----------------------------------------------------------------------------
+# Bayesian blocks for data with Gaussian noise
+# ----------------------------------------------------------------------------
+
+# Coefficients (c0, c1, c2, c3) of gaussian_ncp_prior(). They were fitted with
+# tools/calibrate_gaussian_ncp_prior.py
 _GAUSSIAN_NCP_PRIOR_COEFFS = (-2.4645, 3.0908, -1.1109, 0.1417)
 
 
 def gaussian_ncp_prior(size, p0):
     """
-    Prior on the number of change points for the Gaussian fitness used by
-    :func:`bayesian_blocks_gaussian`, as a function of the false positive rate.
+    Prior on the number of change points for :func:`bayesian_blocks_gaussian`.
 
-    .. math::
-        \\mathrm{ncp\\_prior} = c_0 + c_1 \\ln \\ln N + (c_2 + c_3 \\ln \\ln N) \\ln p_0
+    ``p0`` is the probability that a light curve of pure Gaussian noise (with
+    the correct uncertainties) is split into more than one block. The prior
+    for a light curve of N = ``size`` bins is::
 
-    The coefficients were calibrated with simulations of pure Gaussian noise
-    (no signal, known uncertainties): ``p0`` is the probability of finding one
-    or more spurious change points in a light curve with ``size`` = N bins.
-    Since the Gaussian fitness is scale-free when the uncertainties are
-    correct, the calibration only depends on N and ``p0``. 
+        ncp_prior = c0 + c1 ln(ln N) + (c2 + c3 ln(ln N)) ln(p0)
 
-    The calibration covers 32 <= N <= 4096 and 0.01 <= p0 <= 0.3 (1500 to 4000
-    simulations for each N). For 0.01 <= p0 <= 0.1 the resulting false positive
-    rate is within 20% of ``p0`` (35% up to p0 = 0.3). Outside this range the
-    formula is an extrapolation. The calibration can be reproduced with
-    ``tools/calibrate_gaussian_ncp_prior.py``. The :math:`\\ln \\ln N` dependence 
-    follows the asymptotic behaviour of the change-point likelihood ratio 
-    (Darling-Erdos).
+    The coefficients were fitted on simulations of pure Gaussian noise, with
+    32 <= N <= 4096 and 0.01 <= p0 <= 0.3 (see
+    ``tools/calibrate_gaussian_ncp_prior.py``). In this range the false
+    positive rate is within 20% of ``p0`` for p0 <= 0.1, and within 35% up to
+    p0 = 0.3. Outside this range the formula is an extrapolation.
+
+    The noise level does not enter: the Gaussian fitness only depends on the
+    data in units of sigma.
 
     Args:
         size (int): Number of bins
@@ -164,7 +166,10 @@ def gaussian_ncp_prior(size, p0):
         float
     """
     c0, c1, c2, c3 = _GAUSSIAN_NCP_PRIOR_COEFFS
+
+    # ln(ln N) is negative or undefined for N < 3
     lnlnn = np.log(np.log(max(size, 3)))
+
     return c0 + c1 * lnlnn + (c2 + c3 * lnlnn) * np.log(p0)
 
 
@@ -173,39 +178,35 @@ def bayesian_blocks_gaussian(lc, bkg_counts=None, p0=0.05, gamma=None, ncp_prior
     Perform a binned bayesian blocks identification (Scargle, 2013)
     for data with Gaussian uncertainties, on top of a known background.
 
-    The counts in bin ``n`` are modeled as
+    The counts in bin ``n`` are modeled as::
 
-    .. math::
-        x_n = B_n + s_k e_n + \\epsilon_n, \\quad \\epsilon_n \\sim N(0, \\sigma_n^2)
+        x_n = B_n + s_k * e_n + noise,   noise ~ Normal(0, sigma_n^2)
 
-    where :math:`B_n` is the background, :math:`e_n` the exposure and
-    :math:`s_k` the (constant) excess rate of the block :math:`k`
-    containing the bin. Maximizing the likelihood over :math:`s_k` gives the
-    block fitness (Eq. 41 in Scargle 2013 applied to the residuals)
+    where ``B_n`` is the background, ``e_n`` the exposure and ``s_k`` the
+    constant excess rate of the block ``k`` that contains the bin. With the
+    best ``s_k``, the fitness of a block is (Scargle 2013, Eq. 41, applied to
+    the background-subtracted counts ``r_n = x_n - B_n``)::
 
-    .. math::
-        F_k = \\frac{\\left(\\sum_{n \\in k} r_n e_n / \\sigma_n^2\\right)^2}
-                    {2 \\sum_{n \\in k} e_n^2 / \\sigma_n^2},
-                    \\quad r_n = x_n - B_n
+        F_k = (sum of r_n e_n / sigma_n^2)^2 / (2 * sum of e_n^2 / sigma_n^2)
 
-    The uncertainties :math:`\\sigma_n` are taken from ``lc.count_uncertainty``.
+    The uncertainties ``sigma_n`` are taken from ``lc.count_uncertainty``.
     Bins with zero exposure are ignored.
 
     Args:
         lc (TimeBins): Lighcurve, with Gaussian ``count_uncerts``
         bkg_counts (array): Background counts in each bin. Default: 0
         p0 (float): False positive rate. See :func:`gaussian_ncp_prior`
-        gamma (float): Alternatively, provide the gamma parameter 
+        gamma (float): Alternatively, provide the gamma parameter
             (slope in the prior). Take precedence over ``p0``
         ncp_prior (float): Specify the prior in the number of bins,
             taking precedence over ``p0`` and ``gamma``.
 
     Return:
-        bb_indices (array): Bin indices of change points. A new lightcurve can be 
+        bb_indices (array): Bin indices of change points. A new lightcurve can be
             computed as lc.rebin(rebin_by_edge_index, bb_indices)
     """
 
-    # Compute prior
+    # 1. Penalty for each new block (prior on the number of change points)
     if ncp_prior is None:
         if gamma is not None:
             ncp_prior = -np.log(gamma)
@@ -214,6 +215,7 @@ def bayesian_blocks_gaussian(lc, bkg_counts=None, p0=0.05, gamma=None, ncp_prior
         else:
             raise RuntimeError("Specify either p0, gamma or ncp_prior")
 
+    # 2. Input data
     counts = np.asarray(lc.counts, dtype=float)
     exposure = np.asarray(lc.exposure, dtype=float)
     sigma = np.asarray(lc.count_uncertainty, dtype=float)
@@ -226,12 +228,17 @@ def bayesian_blocks_gaussian(lc, bkg_counts=None, p0=0.05, gamma=None, ncp_prior
         if bkg_counts.shape != counts.shape:
             raise ValueError("bkg_counts must have the same size as the light curve")
 
+    # Bins with zero exposure have no information: they get zero weight,
+    # whatever their uncertainty
     valid = exposure > 0
 
     if np.any(~np.isfinite(sigma[valid])) or np.any(sigma[valid] <= 0):
         raise ValueError("Gaussian uncertainties (count_uncerts) must be finite "
                          "and positive for all bins with non-zero exposure")
 
+    # 3. Terms of the fitness for each bin:
+    #    a_n = e_n^2 / sigma_n^2  and  b_n = (x_n - B_n) e_n / sigma_n^2,
+    #    so that the fitness of a block is (sum of b)^2 / (2 * sum of a)
     weights = np.zeros(lc.size)
     weights[valid] = 1 / sigma[valid]**2
 
@@ -239,17 +246,21 @@ def bayesian_blocks_gaussian(lc, bkg_counts=None, p0=0.05, gamma=None, ncp_prior
     b = np.zeros(lc.size)
     b[valid] = (counts[valid] - bkg_counts[valid]) * exposure[valid] * weights[valid]
 
-    a_cumsum = np.append(np.cumsum(a[::-1])[::-1], 0)
-    b_cumsum = np.append(np.cumsum(b[::-1])[::-1], 0)
+    # 4. Sums over any block from cumulative sums: a_tail[i] is the sum of
+    #    a[i:], so the sum over the block [i, R] is a_tail[i] - a_tail[R + 1]
+    a_tail = np.append(np.cumsum(a[::-1])[::-1], 0)
+    b_tail = np.append(np.cumsum(b[::-1])[::-1], 0)
 
     def block_fitness(R):
-        a_k = a_cumsum[: R + 1] - a_cumsum[R + 1]
-        b_k = b_cumsum[: R + 1] - b_cumsum[R + 1]
+        """Fitness of the blocks [i, R], for i = 0..R"""
+        a_k = a_tail[: R + 1] - a_tail[R + 1]
+        b_k = b_tail[: R + 1] - b_tail[R + 1]
 
-        # Blocks with only zero-exposure bins have no information
-        fit_vec = np.zeros(R + 1)
-        np.divide(b_k * b_k, 2 * a_k, out = fit_vec, where = a_k > 0)
+        # A block made only of zero-exposure bins has zero fitness
+        fitness = np.zeros(R + 1)
+        np.divide(b_k * b_k, 2 * a_k, out=fitness, where=a_k > 0)
 
-        return fit_vec
+        return fitness
 
+    # 5. Best partition, with the same dynamic program as the Poisson case
     return _optimal_partition(lc.size, block_fitness, ncp_prior)

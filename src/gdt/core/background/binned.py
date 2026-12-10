@@ -340,12 +340,16 @@ class PolynomialGaussian(Polynomial):
         assert order >= 0, 'Polynomial order must be non-negative'
         self._order = order
 
+        # 1. Basis functions: the powers 0..order of the normalized time,
+        #    averaged over each bin. Shape (order + 1, num_times, num_chans)
         tstart, tstop = self._tstart, self._tstop
         basis_func = self._eval_basis(tstart, tstop)
 
+        # 2. Weights 1/sigma^2 of the rates (zero for the invalid bins)
         weights, rate = self._weights_and_rate()
 
-        # Normal equations, one set per channel
+        # 3. Normal equations of the weighted least squares, one set per channel:
+        #    (sum_t w f_i f_j) coeff_j = sum_t w f_i rate
         normal_matrix = np.einsum('itc,jtc,tc->cij', basis_func, basis_func, weights)
         normal_vector = np.einsum('itc,tc,tc->ci', basis_func, weights, rate)
 
@@ -353,6 +357,7 @@ class PolynomialGaussian(Polynomial):
             raise RuntimeError('Not enough valid bins to fit a polynomial '
                                f'of order {order}')
 
+        # 4. Solution. The inverse of the normal matrix is the covariance of the coefficients
         covar = np.linalg.inv(normal_matrix)
         coeff = np.einsum('cij,cj->ci', covar, normal_vector)
 
@@ -360,6 +365,7 @@ class PolynomialGaussian(Polynomial):
         self._covar = covar.transpose(1, 2, 0)
         self._coeff = coeff.T
 
+        # 5. Model and its uncertainty on the fitted bins, and goodness of fit
         model = self._eval_model(tstart, tstop)
         model_uncert = self._eval_uncertainty(tstart, tstop)
 
