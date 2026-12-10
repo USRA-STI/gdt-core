@@ -117,21 +117,28 @@ called when fitting):
            0.0340646 , 0.01581139, 0.007339  , 0.00340646, 0.00158114])
 
 
-Often we want to know what the photon or energy flux is for a given spectrum
-over a certain energy rain.  We can easily integrate our spectrum and get out
-such a flux using the :meth:`~gdt.core.spectra.functions.Function.integrate()` 
-method.  To do this, we need to provide the function parameters (can be all 
-parameters or only the free parameters), define the energy range over which we 
-will integrate, and specify if we integrating over the photon spectrum or the 
-energy spectrum:
+Use :meth:`~gdt.core.spectra.functions.Function.integrate` to get the photon
+flux in an energy band (keV), or set ``energy=True`` for energy flux.
 
-    >>> # integrate over 50-300 keV to produce the photon flux (ph/cm^2/s)
-    >>> pl.integrate(params, (50.0, 300.0), energy=False)
-    8.293165460937157
-    
-    >>> # integrate over 50-300 keV to produce the energy flux (erg/cm^2/s)
-    >>> pl.integrate(params, (50.0, 300.0), energy=True)
-    1.5436256788927548e-06
+    >>> print(f"{pl.integrate(params, (50., 300.)):.6f}")  # ph/cm²/s
+    8.293155
+    >>> print(f"{pl.integrate(params, (50., 300.), energy=True):.6e}")  # erg/cm²/s
+    1.543625e-06
+
+Monoenergetic sources
+---------------------
+
+Add :class:`~gdt.core.spectra.functions.Mono` to a continuum to fold both
+through a response. With a 1 cm² identity response, the flat continuum below
+contributes 6 and 12 counts/s. The 120 keV line adds 7 counts/s to the second
+channel, whose lower edge is 120 keV.
+
+    >>> from gdt.core.data_primitives import ResponseMatrix
+    >>> from gdt.core.spectra.functions import Mono
+    >>> drm = ResponseMatrix(np.eye(2), [60, 120], [120, 240], [60, 120], [120, 240])
+    >>> source = PowerLaw() + Mono()
+    >>> drm.fold_spectrum(source, [0.1, 0.0, 100.0, 7.0, 120.0]).tolist()
+    [6.0, 19.0]
 
 .. _spectra-functions-superfunction:
 

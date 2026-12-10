@@ -305,8 +305,7 @@ class BaseEventList:
         self._events = self._events[idx]
     
     def sort_time(self):
-        """In-place sort by time.
-        """
+        """Sort by increasing time in place, preserving event order at equal times."""
         self.sort('TIME')
 
     def time_slice(self, tstart=None, tstop=None):
@@ -813,7 +812,7 @@ class ChannelEventList(BaseEventList):
                                  _energy_axis = new_energy_axis)
 
     def sort_channels(self):
-        """In-place sort by channel number."""
+        """Sort by increasing channel in place, preserving event order within each channel."""
         self.sort('PHA')
 
     def _compute_deadtime(self, mask, event_deadtime=0.0, overflow_deadtime=0.0):

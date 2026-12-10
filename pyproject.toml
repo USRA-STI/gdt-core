@@ -13,7 +13,7 @@ authors = [
 description = "Gamma-ray Data Tools: Core Components"
 readme = "PYPI-README.rst"
 license = "Apache-2.0"
-license-files = ["license.txt"]
+license-files = ["license.txt", "NOTICE"]
 keywords = ['astronomy', 'gammaray', 'gamma-ray', 'usra']
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -32,6 +32,8 @@ dependencies = [
     'astropy>=7.0.0',
     'matplotlib~=3.10.0',
     'healpy~=1.18.0',
+    'h5py>=3.9',
+    'histpy>=2.0',
     'cartopy>=0.21.1',
     'rich>=13.3.3',
     'statsmodels>=0.4.16',

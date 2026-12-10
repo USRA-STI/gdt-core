@@ -40,4 +40,4 @@ __all__ = ['BinAxis', 'ChannelBinAxis', 'EnergyBinAxis', 'TimeBinAxis', 'Range',
            'PixelChannelEventList', 'PixelEnergyEventList', 'SkyChannelEventList',
            'SkyEnergyEventList', 'Bins', 'ExposureBins', 'ChannelBins', 
            'TimeBins', 'EnergyBins', 'TimeChannelBins', 'TimeEnergyBins', 
-           'ResponseMatrix', 'Parameter']
+           'ResponseMatrix', 'ResponseMatrixGrid', 'Parameter']
