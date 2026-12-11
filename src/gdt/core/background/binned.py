@@ -34,7 +34,7 @@ from scipy.optimize import curve_fit
 from statsmodels.nonparametric.smoothers_lowess import lowess
 from gdt.core.data_primitives import TimeChannelBins
 
-__all__ = ['Polynomial', 'RoboLowess']
+__all__ = ['Polynomial', 'PolynomialGaussian', 'RoboLowess']
 
 
 class Polynomial():
@@ -273,6 +273,182 @@ class Polynomial():
 
         uncertainty = np.sqrt(uncertainty)
         return uncertainty
+
+
+class PolynomialGaussian(Polynomial):
+    """Class for performing a polynomial fit on Time-Energy data with known
+    Gaussian uncertainties.
+
+    Same as :class:`Polynomial`, but instead of deriving the variances from
+    Poisson statistics, the fit is a weighted least squares with fixed weights
+    given by the provided count uncertainties. The data and the model are
+    allowed to be zero or negative.
+
+    The polynomial is evaluated internally in the normalized time
+    ``x = (t - t_ref) / t_scale``, where ``t_ref`` and ``t_scale`` are the
+    center and half-width of the fitted time range, so that the fit is well
+    conditioned also for large absolute times (e.g. mission elapsed time).
+    The coefficients (``_coeff``) refer to this normalized time.
+
+    Parameters:
+        counts (np.array): The array of counts in each bin, shape
+                           (``num_times``, ``num_chans``)
+        tstart (np.array): The low-value edges of the time bins, shape
+                           (``num_times``,)
+        tstop (np.array):  The high-value edges of the time bins, shape
+                           (``num_times``,)
+        exposure (np.array): The exposure of each bin, shape (``num_times``,)
+        count_uncerts (np.array): The 1-sigma Gaussian uncertainty of the
+                                  counts in each bin, shape (``num_times``,
+                                  ``num_chans``) or (``num_times``,)
+    """
+    def __init__(self, counts, tstart, tstop, exposure, count_uncerts):
+        with np.errstate(divide='ignore', invalid='ignore'):
+            # Bins with zero exposure are ignored in the fit
+            super().__init__(counts, tstart, tstop, exposure)
+
+        # Normalized time
+        tstart = np.asarray(tstart, dtype=float)
+        tstop = np.asarray(tstop, dtype=float)
+        if tstart.size > 0:
+            tmin, tmax = np.min(tstart), np.max(tstop)
+            self._tref = 0.5 * (tmin + tmax)
+            self._tscale = 0.5 * (tmax - tmin) if tmax > tmin else 1.0
+        else:
+            self._tref, self._tscale = 0.0, 1.0
+
+        count_uncerts = np.asarray(count_uncerts, dtype=float)
+        if count_uncerts.ndim == 1:
+            count_uncerts = count_uncerts[:, np.newaxis]
+        count_uncerts = np.broadcast_to(count_uncerts, self._rate.shape)
+
+        with np.errstate(divide='ignore', invalid='ignore'):
+            self._rate_uncert = count_uncerts / self._livetime[:, np.newaxis]
+
+    def fit(self, order=0):
+        """Fit the data with a polynomial, using a weighted least squares with
+        the variances computed from the provided uncertainties.
+        Bins with zero exposure or non-positive uncertainty are ignored.
+
+        Args:
+            order (int): The order of the polynomial
+
+        Returns:
+            (np.array, np.array): The fitted model value and model uncertainty \
+                                  at each input bin
+        """
+        assert order >= 0, 'Polynomial order must be non-negative'
+        self._order = order
+
+        # 1. Basis functions: the powers 0..order of the normalized time,
+        #    averaged over each bin. Shape (order + 1, num_times, num_chans)
+        tstart, tstop = self._tstart, self._tstop
+        basis_func = self._eval_basis(tstart, tstop)
+
+        # 2. Weights 1/sigma^2 of the rates (zero for the invalid bins)
+        weights, rate = self._weights_and_rate()
+
+        # 3. Normal equations of the weighted least squares, one set per channel:
+        #    (sum_t w f_i f_j) coeff_j = sum_t w f_i rate
+        normal_matrix = np.einsum('itc,jtc,tc->cij', basis_func, basis_func, weights)
+        normal_vector = np.einsum('itc,tc,tc->ci', basis_func, weights, rate)
+
+        if np.any(np.linalg.matrix_rank(normal_matrix) < order + 1):
+            raise RuntimeError('Not enough valid bins to fit a polynomial '
+                               f'of order {order}')
+
+        # 4. Solution. The inverse of the normal matrix is the covariance of the coefficients
+        covar = np.linalg.inv(normal_matrix)
+        coeff = np.einsum('cij,cj->ci', covar, normal_vector)
+
+        # Same layout as Polynomial
+        self._covar = covar.transpose(1, 2, 0)
+        self._coeff = coeff.T
+
+        # 5. Model and its uncertainty on the fitted bins, and goodness of fit
+        model = self._eval_model(tstart, tstop)
+        model_uncert = self._eval_uncertainty(tstart, tstop)
+
+        # evaluate goodness-of-fit
+        self._chisq, self._dof = self._calc_chisq(model)
+
+        return model, model_uncert
+
+    def _eval_basis(self, tstart, tstop):
+        """Evaluates the basis functions, the powers of the normalized time
+        averaged over the time bins. Unlike :class:`Polynomial`, the input
+        arrays are not modified.
+
+        Args:
+            tstart (np.array): The starting edge of each bin
+            tstop (np.array): The ending edge of each bin
+
+        Returns:
+            (np.array): The basis functions for each bin, shape \
+                     (order + 1, num_times, num_chans)
+        """
+        xstart = (np.asarray(tstart, dtype=float) - self._tref) / self._tscale
+        xstop = (np.asarray(tstop, dtype=float) - self._tref) / self._tscale
+        dx = xstop - xstart
+        zerowidth = (dx == 0.0)
+
+        basis_func = []
+        for i in range(self._order + 1):
+            with np.errstate(divide='ignore', invalid='ignore'):
+                average = (xstop ** (i + 1.0) - xstart ** (i + 1.0)) / ((i + 1.0) * dx)
+            # Zero-width bins: value at the bin edge
+            basis_func.append(np.where(zerowidth, xstart ** i, average))
+
+        basis_func = np.array(basis_func)
+        return np.tile(basis_func[:, :, np.newaxis], self._numchans)
+
+    def _eval_model(self, tstart, tstop):
+        """Evaluates the fitted model over the data
+
+        Args:
+            tstart (np.array): The starting edge of each bin
+            tstop (np.array): The ending edge of each bin
+
+        Returns:
+            (np.array): The model value for each bin, shape \
+                      (num_times, num_chans)
+        """
+        basis_func = self._eval_basis(tstart, tstop)
+        return np.einsum('itc,ic->tc', basis_func, self._coeff)
+
+    def _weights_and_rate(self):
+        """Inverse variance weights of the rates, zero for invalid bins, and
+        the rates with invalid bins set to zero.
+
+        Returns:
+            (np.array, np.array): Shape (num_times, num_chans)
+        """
+        variance = self._rate_uncert ** 2
+        idx = np.isfinite(variance) & (variance > 0) & np.isfinite(self._rate)
+
+        weights = np.zeros(self._rate.shape)
+        weights[idx] = 1.0 / variance[idx]
+
+        rate = np.where(idx, self._rate, 0.0)
+
+        return weights, rate
+
+    def _calc_chisq(self, model):
+        """Calculate the chi-squared goodness-of-fit for the fitted model,
+        using the provided uncertainties.
+
+        Args:
+            model (np.array): The fitted model, shape (num_times, num_chans)
+
+        Returns:
+            (np.array, np.array) : The chi-squared goodness-of-fit and
+                                   degrees-of-freedom for each fitted channel
+        """
+        weights, rate = self._weights_and_rate()
+        chisq = np.sum((rate - model) ** 2 * weights, axis=0)
+        dof = np.sum(weights > 0, axis=0) - (self._order + 1.0)
+        return chisq, dof
+
 
 class RoboLowess:
     """Background fitting using LOWESS with iterative sigma-clipping.
